@@ -1,0 +1,18 @@
+# MTC VisionFare - pinned Week-1 stack (Python 3.11 / 3.12).
+# Install everything:      python -m pip install -r requirements.txt
+#
+# Core layer used by the Day-1 test suite (config, contracts, geometry,
+# video reader). These are small wheels.
+numpy==1.26.4
+opencv-python-headless==4.10.0.84
+PyYAML==6.0.2
+pytest==8.3.3
+
+# Vision layer (Day 2+ detector / tracker). Heavy (pulls PyTorch) and only
+# imported lazily behind the detector/tracker interfaces, so the Day-1 suite
+# runs without them. Install them before running any real clip.
+ultralytics==8.3.2
+deep-sort-realtime==1.3.2
+# ultralytics itself requires the GUI OpenCV package, so it is pinned too;
+# otherwise the resolver floats cv2 past the pinned headless build.
+opencv-python==4.10.0.84

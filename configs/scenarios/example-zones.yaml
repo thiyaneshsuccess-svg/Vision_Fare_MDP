@@ -1,0 +1,35 @@
+# Two-zone example scenario: the door is split into zone A and zone B, and a
+# crossing is a transition between the two zones. Normalized (0..1) coordinates.
+video:
+  source: "data/videos/sample.mp4"
+  camera_id: "door-cam-zones"
+
+detector:
+  model_path: "models/yolo-person.pt"
+  confidence_threshold: 0.35
+  imgsz: 640
+  device: "cpu"
+
+tracking:
+  backend: "bytetrack"
+  max_age: 30
+
+crossing:
+  mode: "zones"
+  zone_a:
+    - [0.00, 0.00]
+    - [0.45, 0.00]
+    - [0.45, 1.00]
+    - [0.00, 1.00]
+  zone_b:
+    - [0.55, 0.00]
+    - [1.00, 0.00]
+    - [1.00, 1.00]
+    - [0.55, 1.00]
+  direction_a_to_b: "boarding"
+  minimum_movement_pixels: 20
+  cooldown_frames: 30
+
+output:
+  event_log: "results/events.jsonl"
+  annotated_video: "results/annotated.mp4"

@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+models/
+data/videos/*
+!data/videos/.gitkeep
+results/*.mp4
+results/*.avi
+results/*.jsonl
+results/*.csv
+!results/README.md
+!results/.gitkeep

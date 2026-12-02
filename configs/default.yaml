@@ -1,0 +1,31 @@
+# MTC VisionFare - default scenario configuration.
+# Every tunable lives here, never as a literal in code. Values are starting
+# points only: they must be validated against a real doorway clip.
+video:
+  source: "data/videos/sample.mp4"   # local file path, or an integer camera index
+  camera_id: "door-cam-01"
+
+detector:
+  model_path: "models/yolo-person.pt"
+  confidence_threshold: 0.35
+  imgsz: 640
+  device: "cpu"
+
+tracking:
+  backend: "deepsort"   # deepsort | bytetrack
+  max_age: 30
+
+crossing:
+  mode: "line"          # line | zones
+  # Normalized (0..1) line endpoints, converted with the current frame size.
+  line_start: [0.50, 0.20]
+  line_end: [0.50, 0.90]
+  # Which image direction means boarding for THIS camera. Must be confirmed
+  # per clip; image-left/right is not universally boarding/alighting.
+  direction_a_to_b: "boarding"
+  minimum_movement_pixels: 20
+  cooldown_frames: 30
+
+output:
+  event_log: "results/events.jsonl"
+  annotated_video: "results/annotated.mp4"

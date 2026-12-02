@@ -1,0 +1,11 @@
+[project]
+name = "mtc-visionfare"
+version = "0.1.0"
+description = "MTC VisionFare: vision-based bus boarding/alighting counting (Week-1 counting pipeline)."
+requires-python = ">=3.11,<3.13"
+# Dependencies are pinned in requirements.txt (single source of truth).
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q"
