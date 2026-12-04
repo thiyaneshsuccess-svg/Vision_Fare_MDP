@@ -114,3 +114,14 @@ def test_normalized_zone_scales_and_still_contains():
 def test_zone_needs_at_least_three_points():
     with pytest.raises(GeometryError):
         Zone(name="A", polygon=((0.0, 0.0), (10.0, 10.0)))
+
+
+def test_line_and_zone_distances_come_from_the_geometry():
+    line = _vertical_line()
+    assert line.distance((50.0, 50.0)) == pytest.approx(50.0)
+    assert line.distance((100.0, 50.0)) == pytest.approx(0.0)
+
+    zone = _square(0.0, 0.0, 50.0, 100.0, "A")
+    assert zone.distance_to((25.0, 50.0)) == pytest.approx(0.0)
+    assert zone.distance_to((60.0, 50.0)) == pytest.approx(10.0)
+    assert zone.distance_to((25.0, -10.0)) == pytest.approx(10.0)

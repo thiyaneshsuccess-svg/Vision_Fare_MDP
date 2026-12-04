@@ -59,7 +59,7 @@ def test_two_zone_scenario_loads_zones_instead_of_a_line():
     assert config.crossing.line_start is None
     assert config.crossing.zone_a is not None and len(config.crossing.zone_a) == 4
     assert config.crossing.zone_b is not None and len(config.crossing.zone_b) == 4
-    assert config.tracking.backend == "bytetrack"
+    assert config.tracking.backend == "deepsort"
 
 
 def test_missing_config_file_is_reported(tmp_path):

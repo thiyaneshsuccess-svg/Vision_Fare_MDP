@@ -5,6 +5,7 @@ __pycache__/
 models/
 data/videos/*
 !data/videos/.gitkeep
+results/probes/
 results/*.mp4
 results/*.avi
 results/*.jsonl

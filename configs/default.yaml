@@ -6,7 +6,7 @@ video:
   camera_id: "door-cam-01"
 
 detector:
-  model_path: "models/yolo-person.pt"
+  model_path: "models/yolo11n.pt"
   confidence_threshold: 0.35
   imgsz: 640
   device: "cpu"
@@ -23,7 +23,12 @@ crossing:
   # Which image direction means boarding for THIS camera. Must be confirmed
   # per clip; image-left/right is not universally boarding/alighting.
   direction_a_to_b: "boarding"
+  # Settle band: the reference point must be seen at least this far (pixels)
+  # from the line, on the side the person came from, before a crossing
+  # counts. A person hovering inside the band is not counted.
   minimum_movement_pixels: 20
+  # No second event from the same track within this many frames of the last
+  # one, even after the track re-arms by returning to the near side.
   cooldown_frames: 30
 
 output:

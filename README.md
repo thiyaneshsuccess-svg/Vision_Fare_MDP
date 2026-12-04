@@ -17,17 +17,41 @@ or payment.
 
 ## Status
 
-Days 1 and 2 of the Week-1 plan are implemented: frozen data contracts, a
-validating YAML config loader, a video reader, tested crossing geometry, and the
-YOLO person detector behind the `PersonDetector` interface
-(`src/visionfare/detection/person_detector.py`) with person-class filtering, the
-configured confidence threshold and per-frame inference timing.
+Days 1–4 of the Week-1 plan are implemented: frozen data contracts, a validating
+YAML config loader, a video reader, tested crossing geometry, the YOLO person
+detector behind the `PersonDetector` interface
+(`src/visionfare/detection/person_detector.py`), the DeepSORT tracker behind
+the `PersonTracker` interface (`src/visionfare/tracking/person_tracker.py`), and
+the directional doorway crossing detector with duplicate prevention
+(`src/visionfare/crossing/crossing_detector.py`,
+`src/visionfare/validation/deduplication.py`).
+The detector filters the person class, applies the configured confidence
+threshold and records per-frame inference time; the tracker assigns temporary
+track IDs and applies `tracking.max_age` as its occlusion tolerance; the
+crossing detector turns consecutive observations into candidate crossings in the
+configured `line` or `zones` mode, using the bottom-centre of each box as the
+reference point.
 
-The detector has **never been executed**: there is no doorway clip and no model
-weights in the repo, so gate G1 (real person detections on a real clip) is
-*blocked*, not passed. The tracker (Day 3) is **not** started. Consequently no
-count accuracy, MAE or FPS is claimed anywhere; the detector tests use injected
-stand-in results and verify the code path, not detection quality.
+The vision layers have **never run on a doorway clip**: there is no clip in the
+repo, so gate G1 (real person detections on a real clip) is *blocked*, not
+passed. The generic `models/yolo11n.pt` weights are downloaded and configured,
+so detection runs as soon as a clip is dropped into `data/videos/`. The tracker's
+tests drive the real DeepSORT core with synthetic frames, so ID continuity
+through a short occlusion and ID replacement after a long one are verified, but
+tracking quality and ID-switch rate on real footage are unknown. The DeepSORT
+MobileNet embedder is not used: the tracker supplies a small RGB appearance
+descriptor instead (see `results/README.md`). ByteTrack is selectable in YAML
+but not wired yet, because it needs an unpinned `lapx` dependency.
+
+Gate G2 is verified only on synthetic tracks (`tests/test_crossing.py`): a path
+across the line or between the zones in each direction yields exactly one event
+with the correct direction label, and a track hovering in the band around the
+line yields none. `crossing.minimum_movement_pixels` is a settle band, not a
+per-frame step: a crossing only counts when the track was previously seen at
+least that far from the other region, so bounding-box jitter around a standing
+person cannot count while a slow walker still can. No count accuracy, MAE,
+precision/recall, FPS or tracking metrics are claimed anywhere, and no passenger
+event has been logged from a real clip yet.
 
 See [`results/README.md`](results/README.md) for the implemented/blocked matrix
 and the labelled assumptions, and for exactly which clip and ground-truth inputs
@@ -46,9 +70,40 @@ python -m pytest -q
 ```
 
 `requirements.txt` pins the full stack. `ultralytics` and `deep-sort-realtime`
-are the heavy vision layer; they are imported lazily (the Ultralytics import lives
-inside the detector's model loader), so the tests pass without loading a model or
-weights.
+are the heavy vision layer; they are imported lazily inside the detector's model
+loader and the tracker's engine loader, so the tests pass without downloading
+weights or loading YOLO. The tracker tests do run DeepSORT itself, on synthetic
+frames.
+
+## Testing
+
+Run these from the project root, after `source .venv/Scripts/activate` (Linux/macOS:
+`.venv/bin/activate`). Without activating, replace `python` with
+`.venv/Scripts/python.exe`.
+
+| Check | Command |
+| --- | --- |
+| Full suite (config, contracts, geometry, video, detector, tracker, crossing) | `python -m pytest -q` |
+| Tracker tests only (real DeepSORT on synthetic frames) | `python -m pytest -o addopts="" tests/test_tracker.py` |
+| Crossing detector tests only (synthetic line and zone tracks) | `python -m pytest -o addopts="" tests/test_crossing.py` |
+| Duplicate-prevention cooldown tests only | `python -m pytest -o addopts="" tests/test_deduplication.py` |
+| Synthetic two-person smoke script, prints frame number and track IDs | `PYTHONPATH=src python scripts/smoke_tracker.py` |
+| Clip probe: fps, resolution, duration, sample frame, usable verdict | `PYTHONPATH=src python scripts/probe_clip.py` |
+
+The smoke script runs the real DeepSORT core on two coloured boxes: a person
+hidden for 2 frames keeps their ID with `max_age=3`, and one hidden for 4 frames
+gets a new ID with `max_age=1`. It proves ID assignment, occlusion tolerance and
+that no observation is emitted while a person is hidden; it does **not** measure
+tracking quality -- no ID-switch rate, MOTA/IDF1, accuracy or FPS can be claimed
+until it runs on a real clip with detector weights.
+
+The crossing tests drive synthetic track paths only: one event per excursion, a
+re-arm when the track returns to the near side, the cooldown window, two tracks
+in opposite directions in the same frames, zone crossings through the gap between
+the zones, and the error cases (a track twice in one frame, mixed frames,
+backwards frames, a changed frame size). They prove the state machine on those
+paths -- they are **not** a real clip, so no count, direction accuracy or
+duplicate rate on real footage is claimed.
 
 ## Layout
 
@@ -61,9 +116,15 @@ src/visionfare/
   config.py                 # YAML load + validation (fails on missing/invalid keys)
   video/reader.py           # local file or camera index -> frames (index, timestamp)
   detection/person_detector.py  # YOLO person detection behind an interface
-  crossing/geometry.py      # line side, zone containment, crossing direction
-tests/                      # geometry, config validation, contracts, video reader
+  tracking/person_tracker.py    # DeepSORT behind a tracker interface, max_age
+  crossing/geometry.py      # line side, zone containment, crossing direction, distances
+  crossing/crossing_detector.py  # line/zone directional crossings + duplicate prevention
+  validation/deduplication.py    # per-track cooldown window (Module F)
+scripts/smoke_tracker.py    # runnable synthetic two-person tracker smoke test
+scripts/probe_clip.py      # probe data/videos clips: fps, resolution, sample frame, usable?
+tests/                      # geometry, config, contracts, video, detector, tracker, crossing
 data/videos/                # local clips (git-ignored)
+models/                     # detector weights (git-ignored)
 data/ground_truth/          # manual per-clip counts (git-ignored)
 results/                    # generated events / annotated video (git-ignored)
 ```

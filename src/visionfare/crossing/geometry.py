@@ -11,6 +11,7 @@ this module.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Literal
 
@@ -46,6 +47,17 @@ def _on_segment(point: Point, start: Point, end: Point, epsilon: float = _BOUNDA
     )
 
 
+def _distance_to_segment(point: Point, start: Point, end: Point) -> float:
+    (px, py), (x1, y1), (x2, y2) = point, start, end
+    dx, dy = x2 - x1, y2 - y1
+    length_squared = dx * dx + dy * dy
+    if length_squared == 0.0:
+        return math.hypot(px - x1, py - y1)
+    position = ((px - x1) * dx + (py - y1) * dy) / length_squared
+    position = min(max(position, 0.0), 1.0)
+    return math.hypot(px - (x1 + position * dx), py - (y1 + position * dy))
+
+
 @dataclass(frozen=True, slots=True)
 class Boundary:
     """A virtual doorway line in pixel coordinates."""
@@ -79,6 +91,12 @@ class Boundary:
         if abs(cross) <= tolerance:
             return 0
         return 1 if cross > 0 else -1
+
+    def distance(self, point: Point) -> float:
+        """Unsigned perpendicular distance from a point to the line."""
+        (x1, y1), (x2, y2) = self.start, self.end
+        cross = (x2 - x1) * (point[1] - y1) - (y2 - y1) * (point[0] - x1)
+        return abs(cross) / math.hypot(x2 - x1, y2 - y1)
 
     def crossing_direction(
         self,
@@ -152,6 +170,16 @@ class Zone:
                 if x < x_cross:
                     inside = not inside
         return inside
+
+    def distance_to(self, point: Point) -> float:
+        """Zero inside the zone, otherwise the distance to its nearest edge."""
+        if self.contains(point):
+            return 0.0
+        count = len(self.polygon)
+        return min(
+            _distance_to_segment(point, start, self.polygon[(index + 1) % count])
+            for index, start in enumerate(self.polygon)
+        )
 
 
 def crossing_direction(
