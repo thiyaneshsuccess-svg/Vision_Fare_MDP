@@ -17,20 +17,40 @@ or payment.
 
 ## Status
 
-Days 1–4 of the Week-1 plan are implemented: frozen data contracts, a validating
+Days 1–5 of the Week-1 plan are implemented: frozen data contracts, a validating
 YAML config loader, a video reader, tested crossing geometry, the YOLO person
 detector behind the `PersonDetector` interface
 (`src/visionfare/detection/person_detector.py`), the DeepSORT tracker behind
-the `PersonTracker` interface (`src/visionfare/tracking/person_tracker.py`), and
-the directional doorway crossing detector with duplicate prevention
+the `PersonTracker` interface (`src/visionfare/tracking/person_tracker.py`), the
+directional doorway crossing detector with duplicate prevention
 (`src/visionfare/crossing/crossing_detector.py`,
-`src/visionfare/validation/deduplication.py`).
+`src/visionfare/validation/deduplication.py`), deterministic validation tiers
+(`src/visionfare/validation/confidence.py`), the JSONL event logger
+(`src/visionfare/events/event_logger.py`), the annotated video writer
+(`src/visionfare/output/annotated_video.py`) and the pipeline that joins them
+(`src/visionfare/pipeline.py`, `scripts/run_video.py`).
 The detector filters the person class, applies the configured confidence
 threshold and records per-frame inference time; the tracker assigns temporary
 track IDs and applies `tracking.max_age` as its occlusion tolerance; the
 crossing detector turns consecutive observations into candidate crossings in the
 configured `line` or `zones` mode, using the bottom-centre of each box as the
 reference point.
+
+The one-command run is `PYTHONPATH=src python scripts/run_video.py --config
+configs/default.yaml`. It reads the configured clip, writes one JSON event per
+line to `output.event_log`, writes an overlay video to `output.annotated_video`,
+and prints the frames, detections, track observations, candidate crossings and
+events by tier that this run actually produced. The log is read before it is
+appended to: appending is for a different clip, and rerunning a clip whose
+`video_id` the log already holds is refused (event IDs are fresh UUIDs, so an
+append would silently log the same crossing twice). Validation tiers are
+deterministic rules over the crossing evidence and the confirming detection's
+raw confidence, **not calibrated probabilities**: `accepted` at or above
+`validation.accepted_minimum_confidence`, `uncertain` between the floor and that
+value (or when confidence is unavailable, or the settled origin observation is
+older than `validation.maximum_anchor_gap_frames`), and `rejected` below the
+floor or when the evidence contradicts itself. Rejected events are logged with
+their reason codes, never silently dropped.
 
 The vision layers have **never run on a doorway clip**: there is no clip in the
 repo, so gate G1 (real person detections on a real clip) is *blocked*, not
@@ -41,7 +61,11 @@ through a short occlusion and ID replacement after a long one are verified, but
 tracking quality and ID-switch rate on real footage are unknown. The DeepSORT
 MobileNet embedder is not used: the tracker supplies a small RGB appearance
 descriptor instead (see `results/README.md`). ByteTrack is selectable in YAML
-but not wired yet, because it needs an unpinned `lapx` dependency.
+but not wired yet, because it needs an unpinned `lapx` dependency. The Day-5
+pipeline has been run with stand-in detection/tracking in its tests and once
+end-to-end on a blank synthetic clip through `scripts/run_video.py` (20 frames,
+0 people, 0 events, annotated video written): that proves the wiring, not
+counting.
 
 Gate G2 is verified only on synthetic tracks (`tests/test_crossing.py`): a path
 across the line or between the zones in each direction yields exactly one event
@@ -83,10 +107,15 @@ Run these from the project root, after `source .venv/Scripts/activate` (Linux/ma
 
 | Check | Command |
 | --- | --- |
-| Full suite (config, contracts, geometry, video, detector, tracker, crossing) | `python -m pytest -q` |
+| Full suite (config, contracts, geometry, video, detector, tracker, crossing, confidence tiers, event log, annotated video, pipeline) | `python -m pytest -q` |
 | Tracker tests only (real DeepSORT on synthetic frames) | `python -m pytest -o addopts="" tests/test_tracker.py` |
 | Crossing detector tests only (synthetic line and zone tracks) | `python -m pytest -o addopts="" tests/test_crossing.py` |
 | Duplicate-prevention cooldown tests only | `python -m pytest -o addopts="" tests/test_deduplication.py` |
+| Confidence-tier tests (deterministic rules + reason codes) | `python -m pytest -o addopts="" tests/test_confidence.py` |
+| Event-log tests (JSONL schema, immediate flush, append for another clip, rerun refused, duplicates, unreadable log) | `python -m pytest -o addopts="" tests/test_event_logger.py` |
+| Annotated-video tests (synthetic frames, readable mp4) | `python -m pytest -o addopts="" tests/test_annotated_video.py` |
+| Pipeline tests (stand-in detector/tracker, real crossing, tiers and log) | `python -m pytest -o addopts="" tests/test_pipeline.py` |
+| One-command clip run -> JSONL events + annotated video | `PYTHONPATH=src python scripts/run_video.py --config configs/default.yaml` |
 | Synthetic two-person smoke script, prints frame number and track IDs | `PYTHONPATH=src python scripts/smoke_tracker.py` |
 | Clip probe: fps, resolution, duration, sample frame, usable verdict | `PYTHONPATH=src python scripts/probe_clip.py` |
 
@@ -105,6 +134,14 @@ backwards frames, a changed frame size). They prove the state machine on those
 paths -- they are **not** a real clip, so no count, direction accuracy or
 duplicate rate on real footage is claimed.
 
+The Day-5 tests cover the validation rules and their reason codes, the JSONL
+log (schema, immediate flush, append for another clip, a rerun refused,
+duplicate event IDs, unreadable existing logs),
+the annotated writer (synthetic frames, readable output, frame-size change
+refused) and the pipeline itself, driven by stand-in detection/tracking with the
+real crossing, validation and logging layers. None of them is a real clip: no
+real crossing has produced a logged event, so gate G3 stays blocked.
+
 ## Layout
 
 ```
@@ -120,8 +157,13 @@ src/visionfare/
   crossing/geometry.py      # line side, zone containment, crossing direction, distances
   crossing/crossing_detector.py  # line/zone directional crossings + duplicate prevention
   validation/deduplication.py    # per-track cooldown window (Module F)
+  validation/confidence.py       # accepted/uncertain/rejected tiers + reason codes (Module E)
+  events/event_logger.py         # append-only JSONL log, refuses a clip rerun
+  output/annotated_video.py      # doorway/box/event overlay video writer
+  pipeline.py                    # clip -> detections -> tracks -> crossings -> events -> video
 scripts/smoke_tracker.py    # runnable synthetic two-person tracker smoke test
 scripts/probe_clip.py      # probe data/videos clips: fps, resolution, sample frame, usable?
+scripts/run_video.py       # one command: clip -> events.jsonl + annotated.mp4 + run report
 tests/                      # geometry, config, contracts, video, detector, tracker, crossing
 data/videos/                # local clips (git-ignored)
 models/                     # detector weights (git-ignored)

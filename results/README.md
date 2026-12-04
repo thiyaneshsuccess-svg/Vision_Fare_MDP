@@ -3,7 +3,7 @@
 Generated artifacts land here (`events.jsonl`, `annotated.mp4`, metric CSVs). These
 are git-ignored; only this README is committed.
 
-## Day-3 status: what is actually implemented
+## Day-5 status: what is actually implemented
 
 | Layer | Status | Evidence |
 | --- | --- | --- |
@@ -14,7 +14,9 @@ are git-ignored; only this README is committed.
 | Detector (YOLO person detection behind `PersonDetector`) | **Implemented, never run on a clip** (Day 2) | `tests/test_detector.py` green with injected fake model results; weights exist but no clip does, so G1 is *blocked* |
 | Tracker (DeepSORT behind `PersonTracker`, temporary IDs, `max_age`) | **Implemented, never run on a clip** (Day 3) | `tests/test_tracker.py` green on synthetic frames; real DeepSORT core, an ID survives a short occlusion and is replaced after a long one. ByteTrack not wired (`lapx` missing) |
 | Directional crossing detector + duplicate prevention | **Implemented, never run on a clip** (Day 4) | `tests/test_crossing.py` and `tests/test_deduplication.py` green on synthetic track paths: one event per direction, none for a track hovering in the settle band, cooldown enforced |
-| Event log + annotated video on a real clip | **Blocked** | no clip, see below |
+| Validation tiers (accepted / uncertain / rejected + reason codes, Module E) | **Implemented, never run on a clip** (Day 5) | `tests/test_confidence.py` green: deterministic evidence rules, documented reason codes, no calibrated-probability claim |
+| JSONL event log, annotated video writer and pipeline (Module E/F wiring) | **Implemented, never run on a clip** (Day 5) | `tests/test_event_logger.py`, `tests/test_annotated_video.py`, `tests/test_pipeline.py` green; `scripts/run_video.py` ran end-to-end on a blank synthetic clip (20 frames, 0 people, 0 events, empty log and a written video) |
+| Real-clip events (gate G3) | **Blocked** | no clip, see below |
 | Ground-truth counts and baseline evaluation | **Blocked** | no manual counts, see below |
 
 The detector and tracker have never been pointed at a real frame: the generic
@@ -85,6 +87,29 @@ duplicate rate exist.
 15. **A track first seen inside the far region is counted when it leaves.**
     Whether that person boarded during the clip is unknown; a track that is only
     ever seen within the settle band is not counted at all.
+16. **Validation tiers are deterministic rules, not probabilities.** An event is
+    `accepted` at or above `validation.accepted_minimum_confidence`, `uncertain`
+    between the floor and that value (or when the confirming observation has no
+    confidence, or the settled origin observation is older than
+    `validation.maximum_anchor_gap_frames`), and `rejected` below the floor or
+    when the evidence contradicts itself (missing evidence, an anchor after the
+    crossing, a direction/event-type mismatch). `confidence` is raw
+    detector/tracker evidence; no tier is a calibrated probability.
+17. **Rejected events are logged, not dropped.** Every logged event carries its
+    tier and reason codes, so a rejected crossing is visible in `events.jsonl`
+    and must be inspected, not quietly counted or removed.
+18. **The event log never duplicates a run and always exists.** `output.event_log`
+    is one JSON object per line with `schema_version: 1`, read before it is
+    appended to, and opened in append mode. Appending is for a *different* clip; a
+    rerun whose `video_id` the log already holds is refused, because `event_id` is
+    a fresh UUID per event and appending would silently log the same crossing
+    twice. A malformed line, another `schema_version` or a repeated `event_id` is
+    also refused rather than mixed in. A zero-event run still leaves an (empty)
+    log and leaves an existing one untouched.
+19. **The annotated video is a debugging aid, not evidence.** It uses the
+    `mp4v` codec in an `.mp4` container (chosen for compatibility with the
+    repository's reader), draws the configured doorway and each track's temporary
+    ID, and has only been written from synthetic frames so far.
 
 ## Needed for the first real clip
 
@@ -111,3 +136,7 @@ duplicate rate exist.
 - **Spot-checked crossing frames.** Frames around each real doorway crossing,
   to confirm the counted frame (the first far-side observation) and the
   configured direction mapping against what the person actually did.
+- **One monitored run for gate G3.** `scripts/run_video.py` on the clip, then a
+  check that one real crossing yields exactly one logged event and no repeat in
+  later frames. The blank synthetic run proves only that the wiring writes the
+  log and the video; it proves nothing about counting.

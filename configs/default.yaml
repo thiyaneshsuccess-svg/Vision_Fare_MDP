@@ -31,6 +31,17 @@ crossing:
   # one, even after the track re-arms by returning to the near side.
   cooldown_frames: 30
 
+validation:
+  # Deterministic tier thresholds, NOT calibrated probabilities: the confirming
+  # detection's raw confidence at or above the accepted value is accepted,
+  # between the floor and that value is uncertain, and below the floor is
+  # rejected. Starting points only, to tune against a labelled clip.
+  accepted_minimum_confidence: 0.50
+  uncertain_minimum_confidence: 0.30
+  # A crossing this many frames after its settled origin observation is
+  # downgraded to uncertain: an old anchor is weaker evidence.
+  maximum_anchor_gap_frames: 30
+
 output:
   event_log: "results/events.jsonl"
   annotated_video: "results/annotated.mp4"

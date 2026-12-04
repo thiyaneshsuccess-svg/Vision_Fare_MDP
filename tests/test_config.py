@@ -27,6 +27,11 @@ def _base_config() -> dict:
             "minimum_movement_pixels": 20,
             "cooldown_frames": 30,
         },
+        "validation": {
+            "accepted_minimum_confidence": 0.5,
+            "uncertain_minimum_confidence": 0.3,
+            "maximum_anchor_gap_frames": 30,
+        },
         "output": {
             "event_log": "results/events.jsonl",
             "annotated_video": "results/annotated.mp4",
@@ -50,6 +55,9 @@ def test_default_config_loads_with_expected_values():
     assert config.crossing.line_end == (0.5, 0.9)
     assert config.crossing.direction_a_to_b == "boarding"
     assert config.tracking.backend == "deepsort"
+    assert config.validation.accepted_minimum_confidence == pytest.approx(0.5)
+    assert config.validation.uncertain_minimum_confidence == pytest.approx(0.3)
+    assert config.validation.maximum_anchor_gap_frames == 30
     assert config.output.event_log.endswith("events.jsonl")
 
 
@@ -149,6 +157,26 @@ def test_zone_mode_requires_zone_polygons(tmp_path):
     message = str(excinfo.value)
     assert "crossing.zone_a" in message
     assert "crossing.zone_b" in message
+
+
+def test_validation_section_is_required(tmp_path):
+    data = _base_config()
+    del data["validation"]
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(_write(tmp_path, data))
+    assert "missing required section 'validation'" in str(excinfo.value)
+
+
+def test_invalid_validation_thresholds_are_rejected(tmp_path):
+    data = _base_config()
+    data["validation"]["accepted_minimum_confidence"] = 0.2
+    data["validation"]["uncertain_minimum_confidence"] = 0.6
+    data["validation"]["maximum_anchor_gap_frames"] = -1
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(_write(tmp_path, data))
+    message = str(excinfo.value)
+    assert "validation.uncertain_minimum_confidence" in message
+    assert "validation.maximum_anchor_gap_frames" in message
 
 
 def test_camera_index_source_is_accepted(tmp_path):

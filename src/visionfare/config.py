@@ -34,6 +34,11 @@ _SECTION_KEYS: dict[str, tuple[str, ...]] = {
         "zone_a",
         "zone_b",
     ),
+    "validation": (
+        "accepted_minimum_confidence",
+        "uncertain_minimum_confidence",
+        "maximum_anchor_gap_frames",
+    ),
     "output": ("event_log", "annotated_video"),
 }
 
@@ -75,6 +80,15 @@ class CrossingConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class ValidationConfig:
+    """Deterministic validation tier thresholds, not calibrated probabilities."""
+
+    accepted_minimum_confidence: float
+    uncertain_minimum_confidence: float
+    maximum_anchor_gap_frames: int
+
+
+@dataclass(frozen=True, slots=True)
 class OutputConfig:
     event_log: str
     annotated_video: str
@@ -87,6 +101,7 @@ class AppConfig:
     detector: DetectorConfig
     tracking: TrackingConfig
     crossing: CrossingConfig
+    validation: ValidationConfig
     output: OutputConfig
 
 
@@ -287,6 +302,7 @@ def load_config(path: str | Path) -> AppConfig:
     detector_raw = checker.section(raw, "detector")
     tracking_raw = checker.section(raw, "tracking")
     crossing_raw = checker.section(raw, "crossing")
+    validation_raw = checker.section(raw, "validation")
     output_raw = checker.section(raw, "output")
 
     source = camera_id = None
@@ -333,6 +349,39 @@ def load_config(path: str | Path) -> AppConfig:
             zone_a = checker.polygon(crossing_raw, "crossing", "zone_a")
             zone_b = checker.polygon(crossing_raw, "crossing", "zone_b")
 
+    accepted_minimum = uncertain_minimum = maximum_anchor_gap = None
+    if validation_raw is not None:
+        accepted_minimum = checker.number(
+            validation_raw,
+            "validation",
+            "accepted_minimum_confidence",
+            minimum=0.0,
+            maximum=1.0,
+        )
+        uncertain_minimum = checker.number(
+            validation_raw,
+            "validation",
+            "uncertain_minimum_confidence",
+            minimum=0.0,
+            maximum=1.0,
+        )
+        maximum_anchor_gap = checker.number(
+            validation_raw,
+            "validation",
+            "maximum_anchor_gap_frames",
+            minimum=0,
+            integer=True,
+        )
+        if (
+            accepted_minimum is not None
+            and uncertain_minimum is not None
+            and uncertain_minimum > accepted_minimum
+        ):
+            checker.error(
+                "'validation.uncertain_minimum_confidence' must be <= "
+                "'validation.accepted_minimum_confidence'"
+            )
+
     event_log = annotated_video = None
     if output_raw is not None:
         event_log = checker.string(output_raw, "output", "event_log")
@@ -360,6 +409,11 @@ def load_config(path: str | Path) -> AppConfig:
             line_end=line_end,
             zone_a=zone_a,
             zone_b=zone_b,
+        ),
+        validation=ValidationConfig(
+            accepted_minimum_confidence=float(cast(float, accepted_minimum)),
+            uncertain_minimum_confidence=float(cast(float, uncertain_minimum)),
+            maximum_anchor_gap_frames=cast(int, maximum_anchor_gap),
         ),
         output=OutputConfig(
             event_log=cast(str, event_log),
