@@ -3,7 +3,7 @@
 Generated artifacts land here (`events.jsonl`, `annotated.mp4`, metric CSVs). These
 are git-ignored; only this README is committed.
 
-## Day-5 status: what is actually implemented
+## Day-6 status: what is actually implemented
 
 | Layer | Status | Evidence |
 | --- | --- | --- |
@@ -16,6 +16,12 @@ are git-ignored; only this README is committed.
 | Directional crossing detector + duplicate prevention | **Implemented, never run on a clip** (Day 4) | `tests/test_crossing.py` and `tests/test_deduplication.py` green on synthetic track paths: one event per direction, none for a track hovering in the settle band, cooldown enforced |
 | Validation tiers (accepted / uncertain / rejected + reason codes, Module E) | **Implemented, never run on a clip** (Day 5) | `tests/test_confidence.py` green: deterministic evidence rules, documented reason codes, no calibrated-probability claim |
 | JSONL event log, annotated video writer and pipeline (Module E/F wiring) | **Implemented, never run on a clip** (Day 5) | `tests/test_event_logger.py`, `tests/test_annotated_video.py`, `tests/test_pipeline.py` green; `scripts/run_video.py` ran end-to-end on a blank synthetic clip (20 frames, 0 people, 0 events, empty log and a written video) |
+| Manual ground-truth CSV loader | **Implemented, no CSV exists** (Day 6) | `tests/test_metrics.py` green on temporary files; `data/ground_truth/` holds only `.gitkeep`, so no manual counts exist |
+| Metrics: per-direction count error, MAE, event precision/recall, measured FPS | **Implemented, only blank-synthetic values** (Day 6) | `tests/test_metrics.py` green on synthetic values; the only printed numbers came from a blank synthetic clip with 0/0 manual counts, so no real-footage number exists |
+| Event-log reader for scoring (`read_event_log`) | **Implemented, no log exists** (Day 6) | `tests/test_event_logger.py` green on logs this code wrote; no `results/events.jsonl` exists |
+| Run report beside the log (frames + measured wall-clock seconds) | **Implemented, never written for a real clip** (Day 6) | `tests/test_metrics.py` green; `run_video` writes it on every run, including the blank synthetic one |
+| Evaluation script (`scripts/evaluate.py`) | **Implemented, never scored a real log** (Day 6) | scores an existing log without rerunning; a missing ground-truth CSV, or an empty log without `--clip`, exits 1 with the blocker |
+| Ground-truth numbers for real clips (gate G4) | **Blocked** | no clip, no manual counts, no event labels, see below |
 | Real-clip events (gate G3) | **Blocked** | no clip, see below |
 | Ground-truth counts and baseline evaluation | **Blocked** | no manual counts, see below |
 
@@ -111,6 +117,40 @@ duplicate rate exist.
     repository's reader), draws the configured doorway and each track's temporary
     ID, and has only been written from synthetic frames so far.
 
+20. **Ground truth is a manual CSV, one file per clip.** `data/ground_truth/`
+    holds `clip_id,manual_boarding,manual_alighting,lighting,crowd_level,
+    camera_angle,occlusion_notes`; the counts are entered by a person, never
+    produced by the pipeline. The header must match exactly, one clip may
+    appear once, counts must be non-negative whole numbers and the condition
+    fields must be filled in, so a typo or an unfinished file is refused
+    rather than silently loaded.
+21. **Event precision/recall needs per-event labels.**
+    `data/ground_truth/events/<clip_id>.csv` holds `event_type,frame_number`
+    rows. Matching is exact on event type and frame number; a label at the same
+    frame with the other event type is a wrong-direction pair, counted as a
+    false positive for the logged event and a missed crossing for the label.
+    Only `accepted` events are compared (uncertain/rejected stay in the log for
+    inspection), boarding and alighting are never merged, and precision/recall
+    is `None` rather than 0 or 1 when its denominator is empty. Exact-frame
+    matching is strict and will understate both if a crossing is logged a frame
+    late; any tolerance must be added and tuned against labels, not guessed.
+22. **FPS is measured for one run, not the clip's frame rate.**
+    `scripts/run_video.py` times `pipeline.run()` and writes frames and
+    wall-clock seconds to `<log stem>.<clip_id>.run.json` beside the log;
+    `scripts/evaluate.py` reads that report for FPS. It includes the
+    annotated video unless `--no-annotated` was passed, is not a real-time
+    claim and not the container's fps, and changes with the model, `imgsz`
+    and the machine. A missing or unusable report means FPS is reported as
+    not recorded, never estimated.
+23. **Scoring reads an existing log; it never reruns the pipeline.**
+    `scripts/evaluate.py` reads `results/events.jsonl` (or `--events`) and
+    groups events by `video_id`, so it cannot hit the log's rerun refusal and
+    leaves the log unchanged: scoring the same log twice is allowed. A
+    zero-event log names no clip, so `--clip <id>` scores that run as 0
+    predicted events -- a run that logged nothing on a clip with manual
+    counts is a real miss, not a skipped clip. `--clip` naming a clip the log
+    does not hold is refused rather than scored against another clip.
+
 ## Needed for the first real clip
 
 - **Clip files.** 3–5 permissioned or staged bus-doorway clips (10–60 s each),
@@ -121,8 +161,14 @@ duplicate rate exist.
   downloaded and configured at `detector.model_path`, so detection runs as soon
   as a clip exists. Record which model and size was actually used, since it
   changes both detection counts and ms/frame.
-- **Manual counts.** Boarding and alighting totals per clip, counted by a person,
-  with lighting / crowd level / camera angle / occlusion notes and the clip ID.
+- **Manual counts.** Boarding and alighting totals per clip, counted by a
+  person, with lighting / crowd level / camera angle / occlusion notes and the
+  clip ID, pasted into `data/ground_truth/<clip_id>.csv` with header
+  `clip_id,manual_boarding,manual_alighting,lighting,crowd_level,camera_angle,occlusion_notes`.
+- **Per-event labels (optional).** `data/ground_truth/events/<clip_id>.csv`
+  with `event_type,frame_number` rows, for the clips where event
+  precision/recall is wanted; without them only clip-level count error and MAE
+  are reported.
 - **Direction decision.** For each clip: which image side/zone means boarding and
   which means alighting (i.e. the `crossing.direction_a_to_b` value).
 - **Line coordinates.** Where the doorway line (or the two zones) sits in the

@@ -10,5 +10,6 @@ results/*.mp4
 results/*.avi
 results/*.jsonl
 results/*.csv
+results/*.run.json
 !results/README.md
 !results/.gitkeep

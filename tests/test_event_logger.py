@@ -7,6 +7,7 @@ from visionfare.events.event_logger import (
     SCHEMA_VERSION,
     EventLogError,
     EventLogger,
+    read_event_log,
 )
 
 
@@ -227,3 +228,80 @@ def test_an_unwritable_path_names_the_blocking_file(tmp_path):
 def test_a_non_path_is_refused():
     with pytest.raises(EventLogError, match="file path"):
         EventLogger(42)  # type: ignore[arg-type]
+
+
+def test_a_written_log_reads_back_as_the_same_events(tmp_path):
+    path = tmp_path / "events.jsonl"
+    first = _event(3, "t1", "clip-a")
+    second = _event(7, "t2", "clip-b")
+    with EventLogger(path) as logger:
+        logger.prepare("clip-a")
+        logger.write(first)
+    with EventLogger(path) as logger:
+        logger.prepare("clip-b")
+        logger.write(second)
+
+    assert read_event_log(path) == (first, second)
+
+
+def test_an_empty_log_reads_as_no_events(tmp_path):
+    path = tmp_path / "events.jsonl"
+    with EventLogger(path):
+        pass
+
+    assert read_event_log(path) == ()
+
+
+def test_reading_a_missing_log_is_refused(tmp_path):
+    with pytest.raises(EventLogError, match="not found"):
+        read_event_log(tmp_path / "missing.jsonl")
+
+
+def test_reading_refuses_a_line_missing_a_field(tmp_path):
+    path = tmp_path / "events.jsonl"
+    with EventLogger(path) as logger:
+        logger.write(_event())
+    record = json.loads(_lines(path)[0])
+    del record["event_type"]
+    _write_record(path, record)
+
+    with pytest.raises(EventLogError, match="missing field"):
+        read_event_log(path)
+
+
+def test_reading_refuses_an_unknown_field(tmp_path):
+    path = tmp_path / "events.jsonl"
+    with EventLogger(path) as logger:
+        logger.write(_event())
+    record = json.loads(_lines(path)[0])
+    record["notes"] = "hand edited"
+    _write_record(path, record)
+
+    with pytest.raises(EventLogError, match="unknown field"):
+        read_event_log(path)
+
+
+def test_reading_refuses_a_duplicated_event_id(tmp_path):
+    path = tmp_path / "events.jsonl"
+    with EventLogger(path) as logger:
+        logger.write(_event())
+    line = _lines(path)[0]
+    path.write_text(line + "\n" + line + "\n", encoding="utf-8")
+
+    with pytest.raises(EventLogError, match="more than once"):
+        read_event_log(path)
+
+
+def test_reading_refuses_another_schema_version(tmp_path):
+    path = tmp_path / "events.jsonl"
+    _write_record(
+        path,
+        {
+            "schema_version": SCHEMA_VERSION + 1,
+            "event_id": "old-event",
+            "video_id": "clip-a",
+        },
+    )
+
+    with pytest.raises(EventLogError, match="schema_version"):
+        read_event_log(path)

@@ -17,7 +17,7 @@ or payment.
 
 ## Status
 
-Days 1–5 of the Week-1 plan are implemented: frozen data contracts, a validating
+Days 1–6 of the Week-1 plan are implemented: frozen data contracts, a validating
 YAML config loader, a video reader, tested crossing geometry, the YOLO person
 detector behind the `PersonDetector` interface
 (`src/visionfare/detection/person_detector.py`), the DeepSORT tracker behind
@@ -28,7 +28,11 @@ directional doorway crossing detector with duplicate prevention
 (`src/visionfare/validation/confidence.py`), the JSONL event logger
 (`src/visionfare/events/event_logger.py`), the annotated video writer
 (`src/visionfare/output/annotated_video.py`) and the pipeline that joins them
-(`src/visionfare/pipeline.py`, `scripts/run_video.py`).
+(`src/visionfare/pipeline.py`, `scripts/run_video.py`). Day 6 adds the
+evaluation layer: strict manual ground-truth CSVs
+(`src/visionfare/evaluation/ground_truth.py`), the honest metrics in
+`src/visionfare/evaluation/metrics.py` (per-direction count error, MAE,
+event precision/recall, measured FPS) and `scripts/evaluate.py`.
 The detector filters the person class, applies the configured confidence
 threshold and records per-frame inference time; the tracker assigns temporary
 track IDs and applies `tracking.max_age` as its occlusion tolerance; the
@@ -52,6 +56,22 @@ older than `validation.maximum_anchor_gap_frames`), and `rejected` below the
 floor or when the evidence contradicts itself. Rejected events are logged with
 their reason codes, never silently dropped.
 
+The evaluation run is `PYTHONPATH=src python scripts/evaluate.py`, after
+`scripts/run_video.py`: it reads the existing `results/events.jsonl` (it never
+reruns the pipeline, so it cannot hit the log's rerun refusal and never
+rewrites the log) and compares each logged clip's accepted boarding/alighting
+counts with the manual counts in `data/ground_truth/<clip_id>.csv`. It prints
+per direction the signed and absolute count error and the clip MAE, then
+boarding MAE, alighting MAE and overall MAE, the same numbers broken down by
+lighting, crowd level and camera angle, and the FPS `run_video` measured for
+that clip in `results/events.<clip_id>.run.json` (reported as not recorded if
+that file is missing). A zero-event log names no clip, so `--clip <id>` scores
+that run as 0 predicted events instead of refusing it. Event
+precision/recall is printed only when
+`data/ground_truth/events/<clip_id>.csv` exists, together with the missed,
+duplicate and wrong-direction events. With no ground-truth CSV it reports that
+blocker and exits 1 instead of inventing a number.
+
 The vision layers have **never run on a doorway clip**: there is no clip in the
 repo, so gate G1 (real person detections on a real clip) is *blocked*, not
 passed. The generic `models/yolo11n.pt` weights are downloaded and configured,
@@ -65,7 +85,13 @@ but not wired yet, because it needs an unpinned `lapx` dependency. The Day-5
 pipeline has been run with stand-in detection/tracking in its tests and once
 end-to-end on a blank synthetic clip through `scripts/run_video.py` (20 frames,
 0 people, 0 events, annotated video written): that proves the wiring, not
-counting.
+counting. No clip has been counted by hand either, so `data/ground_truth/`
+holds only `.gitkeep`: the evaluation layer has produced no number for real
+footage, and gate G4 is *blocked*, not passed. Its only numbers came from a
+blank synthetic clip (20 frames, 0 people, 0/0 manual counts) and from
+fabricated temp log lines, which prove the wiring -- not counting. With no
+ground-truth CSV `scripts/evaluate.py` exits 1 with that blocker instead of
+printing a number.
 
 Gate G2 is verified only on synthetic tracks (`tests/test_crossing.py`): a path
 across the line or between the zones in each direction yields exactly one event
@@ -74,8 +100,8 @@ line yields none. `crossing.minimum_movement_pixels` is a settle band, not a
 per-frame step: a crossing only counts when the track was previously seen at
 least that far from the other region, so bounding-box jitter around a standing
 person cannot count while a slow walker still can. No count accuracy, MAE,
-precision/recall, FPS or tracking metrics are claimed anywhere, and no passenger
-event has been logged from a real clip yet.
+precision/recall, FPS or tracking metric from real footage is claimed anywhere,
+and no passenger event has been logged from a real clip yet.
 
 See [`results/README.md`](results/README.md) for the implemented/blocked matrix
 and the labelled assumptions, and for exactly which clip and ground-truth inputs
@@ -107,7 +133,7 @@ Run these from the project root, after `source .venv/Scripts/activate` (Linux/ma
 
 | Check | Command |
 | --- | --- |
-| Full suite (config, contracts, geometry, video, detector, tracker, crossing, confidence tiers, event log, annotated video, pipeline) | `python -m pytest -q` |
+| Full suite (config, contracts, geometry, video, detector, tracker, crossing, confidence tiers, event log, annotated video, pipeline, ground truth, metrics, run report) | `python -m pytest -q` |
 | Tracker tests only (real DeepSORT on synthetic frames) | `python -m pytest -o addopts="" tests/test_tracker.py` |
 | Crossing detector tests only (synthetic line and zone tracks) | `python -m pytest -o addopts="" tests/test_crossing.py` |
 | Duplicate-prevention cooldown tests only | `python -m pytest -o addopts="" tests/test_deduplication.py` |
@@ -115,7 +141,9 @@ Run these from the project root, after `source .venv/Scripts/activate` (Linux/ma
 | Event-log tests (JSONL schema, immediate flush, append for another clip, rerun refused, duplicates, unreadable log) | `python -m pytest -o addopts="" tests/test_event_logger.py` |
 | Annotated-video tests (synthetic frames, readable mp4) | `python -m pytest -o addopts="" tests/test_annotated_video.py` |
 | Pipeline tests (stand-in detector/tracker, real crossing, tiers and log) | `python -m pytest -o addopts="" tests/test_pipeline.py` |
+| Ground-truth CSV loader, metrics and measured FPS | `python -m pytest -o addopts="" tests/test_metrics.py` |
 | One-command clip run -> JSONL events + annotated video | `PYTHONPATH=src python scripts/run_video.py --config configs/default.yaml` |
+| Score the existing run log against manual counts -> errors, MAE, precision/recall, FPS | `PYTHONPATH=src python scripts/evaluate.py` |
 | Synthetic two-person smoke script, prints frame number and track IDs | `PYTHONPATH=src python scripts/smoke_tracker.py` |
 | Clip probe: fps, resolution, duration, sample frame, usable verdict | `PYTHONPATH=src python scripts/probe_clip.py` |
 
@@ -158,16 +186,20 @@ src/visionfare/
   crossing/crossing_detector.py  # line/zone directional crossings + duplicate prevention
   validation/deduplication.py    # per-track cooldown window (Module F)
   validation/confidence.py       # accepted/uncertain/rejected tiers + reason codes (Module E)
-  events/event_logger.py         # append-only JSONL log, refuses a clip rerun
+  events/event_logger.py         # append-only JSONL log, refuses a clip rerun, reads back for scoring
   output/annotated_video.py      # doorway/box/event overlay video writer
+  evaluation/ground_truth.py     # strict manual per-clip count CSVs + optional event labels
+  evaluation/metrics.py          # count error, MAE, event precision/recall, measured FPS
+  evaluation/run_report.py       # frames + measured wall-clock seconds run_video writes beside the log
   pipeline.py                    # clip -> detections -> tracks -> crossings -> events -> video
 scripts/smoke_tracker.py    # runnable synthetic two-person tracker smoke test
 scripts/probe_clip.py      # probe data/videos clips: fps, resolution, sample frame, usable?
 scripts/run_video.py       # one command: clip -> events.jsonl + annotated.mp4 + run report
-tests/                      # geometry, config, contracts, video, detector, tracker, crossing
+scripts/evaluate.py        # score an existing events.jsonl: errors, MAE, precision/recall, FPS
+tests/                      # geometry, config, contracts, video, detector, tracker, crossing, metrics
 data/videos/                # local clips (git-ignored)
 models/                     # detector weights (git-ignored)
-data/ground_truth/          # manual per-clip counts (git-ignored)
+data/ground_truth/          # manual per-clip count CSVs, one per clip
 results/                    # generated events / annotated video (git-ignored)
 ```
 
@@ -179,9 +211,31 @@ minimum movement, cooldown, output paths, and the video source. The loader
 rejects missing keys, unknown keys (so a typo cannot be silently ignored),
 mistyped values and out-of-range values, naming the file and key.
 
-## Ground truth and evaluation (planned)
+## Ground truth and evaluation
 
-Boarding and alighting are reported separately, never merged. Clip-level count
-error/MAE is distinguished from event-level precision/recall, results are broken
-down by lighting, crowding and camera angle, and missed, duplicate and
-wrong-direction events are inspected and reported alongside the totals.
+Boarding and alighting are reported separately, never merged. One CSV per clip
+in `data/ground_truth/` holds the manual counts a person made by watching it:
+
+```
+clip_id,manual_boarding,manual_alighting,lighting,crowd_level,camera_angle,occlusion_notes
+door-01,12,11,daylight,low,eye-level,none
+```
+
+The loader is strict (exact header, one row per clip, non-negative whole
+counts, filled-in condition fields), and a clip without a CSV is reported as
+blocked, never scored as zero. `PYTHONPATH=src python scripts/evaluate.py`
+reads the existing `results/events.jsonl` (never rerunning the pipeline) and
+prints per direction the signed and absolute count error plus clip MAE, then
+boarding MAE, alighting MAE and overall MAE across clips, the same numbers
+broken down by lighting, crowd level and camera angle, and the FPS measured by
+`run_video` (its run report holds the frames and wall-clock seconds). A
+zero-event log names no clip, so `--clip <id>` scores that run as 0 predicted
+events; without it the log is refused rather than guessed. Event
+precision/recall is printed only when
+`data/ground_truth/events/<clip_id>.csv` (`event_type,frame_number`) exists,
+together with the missed, duplicate and wrong-direction events. Event matching
+is exact on event type and frame; only accepted events are compared, and
+uncertain/rejected events stay in the log for inspection. No ground-truth
+CSV or event-label CSV exists yet, so no real-footage evaluation number is
+claimed: the numbers printed so far came from a blank synthetic clip with 0/0
+manual counts.

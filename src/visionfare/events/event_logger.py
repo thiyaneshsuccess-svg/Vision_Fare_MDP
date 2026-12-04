@@ -16,6 +16,10 @@ instead of producing a log that mixes runs silently.
 The log is local and offline, records raw detector/tracker confidence (never a
 calibrated probability) and never an identity: ``track_id`` values are temporary
 technical identifiers.
+
+:func:`read_event_log` reads such a log back for scoring (Day 6). It validates
+every field the writer writes, so a log from another schema or one that was
+hand-edited is refused instead of scored.
 """
 
 from __future__ import annotations
@@ -241,3 +245,142 @@ class EventLogger:
             self._closed = True
             return
         self.close()
+
+
+_EVENT_FIELDS: tuple[str, ...] = (
+    "event_id",
+    "video_id",
+    "camera_id",
+    "track_id",
+    "event_type",
+    "frame_number",
+    "timestamp_seconds",
+    "validation_status",
+    "confidence",
+    "reason_codes",
+)
+
+
+def _event_from_record(
+    path: Path, number: int, record: dict[str, Any]
+) -> PassengerEvent:
+    unknown = sorted(set(record) - set(_EVENT_FIELDS) - {"schema_version"})
+    if unknown:
+        raise EventLogError(
+            f"{path}: line {number} has unknown field(s) {', '.join(unknown)}, "
+            "so it was not written by this schema"
+        )
+    missing = [name for name in _EVENT_FIELDS if name not in record]
+    if missing:
+        raise EventLogError(
+            f"{path}: line {number} is missing field(s) {', '.join(missing)}"
+        )
+    frame_number = record["frame_number"]
+    timestamp_seconds = record["timestamp_seconds"]
+    confidence = record["confidence"]
+    reason_codes = record["reason_codes"]
+    camera_id = record["camera_id"]
+    if isinstance(frame_number, bool) or not isinstance(frame_number, int):
+        raise EventLogError(
+            f"{path}: line {number} 'frame_number' must be an integer, "
+            f"got {frame_number!r}"
+        )
+    if isinstance(timestamp_seconds, bool) or not isinstance(
+        timestamp_seconds, (int, float)
+    ):
+        raise EventLogError(
+            f"{path}: line {number} 'timestamp_seconds' must be a number, "
+            f"got {timestamp_seconds!r}"
+        )
+    if confidence is not None and (
+        isinstance(confidence, bool)
+        or not isinstance(confidence, (int, float))
+    ):
+        raise EventLogError(
+            f"{path}: line {number} 'confidence' must be null or a number, "
+            f"got {confidence!r}"
+        )
+    if not isinstance(reason_codes, list) or not all(
+        isinstance(code, str) for code in reason_codes
+    ):
+        raise EventLogError(
+            f"{path}: line {number} 'reason_codes' must be a list of strings, "
+            f"got {reason_codes!r}"
+        )
+    if camera_id is not None and not isinstance(camera_id, str):
+        raise EventLogError(
+            f"{path}: line {number} 'camera_id' must be null or a string, "
+            f"got {camera_id!r}"
+        )
+    try:
+        return PassengerEvent(
+            event_id=record["event_id"],
+            video_id=record["video_id"],
+            track_id=record["track_id"],
+            event_type=record["event_type"],
+            frame_number=frame_number,
+            timestamp_seconds=float(timestamp_seconds),
+            validation_status=record["validation_status"],
+            confidence=None if confidence is None else float(confidence),
+            reason_codes=tuple(reason_codes),
+            camera_id=camera_id,
+        )
+    except (TypeError, ValueError) as exc:
+        raise EventLogError(
+            f"{path}: line {number} is not a valid passenger event: {exc}"
+        ) from exc
+
+
+def read_event_log(path: str | Path) -> tuple[PassengerEvent, ...]:
+    """Read an existing log back into events, for scoring a run (Day 6).
+
+    Every field the writer writes is validated, so a log from another schema,
+    a hand-edited line or a repeated ``event_id`` is refused rather than
+    scored. An existing zero-byte log (a run that logged nothing) reads as
+    ``()``; a missing file raises instead, because there is no run to score.
+    """
+    if isinstance(path, bool) or not isinstance(path, (str, Path)):
+        raise EventLogError(
+            f"event log path must be a file path, got {type(path).__name__}"
+        )
+    log_path = Path(path)
+    if not log_path.is_file():
+        raise EventLogError(f"{log_path}: event log not found")
+    try:
+        text = log_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise EventLogError(
+            f"{log_path}: cannot read event log: {exc}"
+        ) from exc
+
+    events: list[PassengerEvent] = []
+    seen: set[str] = set()
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise EventLogError(
+                f"{log_path}: line {number} is not JSON: {exc}"
+            ) from exc
+        if not isinstance(record, dict):
+            raise EventLogError(
+                f"{log_path}: line {number} is not a JSON object, so it "
+                "cannot be scored"
+            )
+        version = record.get("schema_version")
+        if version != SCHEMA_VERSION:
+            raise EventLogError(
+                f"{log_path}: line {number} has schema_version {version!r}, "
+                f"but this code reads {SCHEMA_VERSION}"
+            )
+        event = _event_from_record(log_path, number, record)
+        if event.event_id in seen:
+            raise EventLogError(
+                f"{log_path}: event {event.event_id!r} appears more than "
+                "once, so the log cannot be scored"
+            )
+        seen.add(event.event_id)
+        events.append(event)
+    return tuple(events)

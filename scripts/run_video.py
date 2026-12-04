@@ -2,14 +2,16 @@
 
     PYTHONPATH=src python scripts/run_video.py --config configs/default.yaml
 
-Writes ``output.event_log`` (JSONL, one event per line) and, unless
-``--no-annotated`` is passed, ``output.annotated_video``. The log is read
-before anything is appended: appending is for a different clip, and a rerun of a
-clip whose ``video_id`` the log already holds exits with code 1 instead of
-logging its crossings twice. It prints what this run actually produced --
-frames, detections, track observations, candidate crossings and events by tier
--- and nothing it did not measure: no accuracy, no FPS and no calibrated
-confidence.
+Writes ``output.event_log`` (JSONL, one event per line), ``output.annotated_video``
+(unless ``--no-annotated``) and a run report beside the log
+(``<log stem>.<clip_id>.run.json``) holding the frames and the measured
+wall-clock seconds, so ``scripts/evaluate.py`` can score that log without
+rerunning the pipeline. The log is read before anything is appended:
+appending is for a different clip, and a rerun of a clip whose ``video_id``
+the log already holds exits with code 1 instead of logging its crossings
+twice. It prints what this run actually produced -- frames, detections, track
+observations, candidate crossings, events by tier and the measured FPS -- and
+claims no accuracy and no calibrated confidence.
 
 Exit codes: 0 the run finished, 1 a component reported an error, 2 the config
 could not be loaded.
@@ -20,10 +22,16 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import sys
+import time
 
 from visionfare.config import AppConfig, ConfigError, load_config
 from visionfare.crossing.crossing_detector import CrossingError
 from visionfare.detection.person_detector import DetectorError
+from visionfare.evaluation.run_report import (
+    RunReportError,
+    run_report_path,
+    write_run_report,
+)
 from visionfare.events.event_logger import EventLogError
 from visionfare.output.annotated_video import AnnotatedVideoError
 from visionfare.pipeline import PipelineError, build_pipeline
@@ -76,7 +84,18 @@ def main(argv: list[str] | None = None) -> int:
         pipeline = build_pipeline(
             config, annotated=not args.no_annotated
         )
+        started = time.perf_counter()
         summary = pipeline.run()
+        elapsed_seconds = time.perf_counter() - started
+        report_path = run_report_path(
+            config.output.event_log, summary.video_id
+        )
+        report = write_run_report(
+            report_path,
+            video_id=summary.video_id,
+            frames=summary.frames,
+            elapsed_seconds=elapsed_seconds,
+        )
     except (
         AnnotatedVideoError,
         ConfigError,
@@ -84,6 +103,7 @@ def main(argv: list[str] | None = None) -> int:
         DetectorError,
         EventLogError,
         PipelineError,
+        RunReportError,
         TrackingError,
         VideoSourceError,
     ) as exc:
@@ -105,14 +125,21 @@ def main(argv: list[str] | None = None) -> int:
         print("mean inference: not measured")
     else:
         print(f"mean inference: {summary.mean_inference_ms:.2f} ms/frame")
+    print(
+        f"fps: {report.fps:.2f} "
+        f"({report.frames} frames in {report.elapsed_seconds:.2f} s of "
+        "wall clock)"
+    )
     print(f"event log: {summary.event_log}")
+    print(f"run report: {report_path}")
     if summary.annotated_video is None:
         print("annotated video: skipped")
     else:
         print(f"annotated video: {summary.annotated_video}")
     print(
-        "note: these are this run's counts only. No accuracy, FPS or "
-        "calibrated confidence is claimed without manual ground-truth counts."
+        "note: these are this run's counts, and the fps is this run's measured "
+        "wall-clock speed. No accuracy or calibrated confidence is claimed "
+        "without manual ground-truth counts."
     )
     return 0
 

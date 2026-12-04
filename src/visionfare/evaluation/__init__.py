@@ -1,0 +1,63 @@
+"""Ground-truth loading and honest evaluation metrics (Module G, Day 6)."""
+
+from .ground_truth import (
+    COUNT_COLUMNS,
+    DEFAULT_GROUND_TRUTH_DIR,
+    EVENT_COLUMNS,
+    EVENT_TYPES,
+    EventLabel,
+    GroundTruth,
+    GroundTruthError,
+    event_label_path,
+    load_event_labels,
+    load_ground_truth,
+)
+from .metrics import (
+    CONDITION_ATTRIBUTES,
+    ClipEvaluation,
+    EvaluationSummary,
+    EventEvaluation,
+    WrongDirectionPair,
+    accepted_counts,
+    breakdown,
+    evaluate_clip,
+    evaluate_events,
+    frames_per_second,
+)
+from .run_report import (
+    RUN_REPORT_SCHEMA_VERSION,
+    RunReport,
+    RunReportError,
+    load_run_report,
+    run_report_path,
+    write_run_report,
+)
+
+__all__ = [
+    "CONDITION_ATTRIBUTES",
+    "COUNT_COLUMNS",
+    "DEFAULT_GROUND_TRUTH_DIR",
+    "RUN_REPORT_SCHEMA_VERSION",
+    "EVENT_COLUMNS",
+    "EVENT_TYPES",
+    "ClipEvaluation",
+    "EvaluationSummary",
+    "EventEvaluation",
+    "EventLabel",
+    "GroundTruth",
+    "GroundTruthError",
+    "RunReport",
+    "RunReportError",
+    "WrongDirectionPair",
+    "accepted_counts",
+    "breakdown",
+    "evaluate_clip",
+    "evaluate_events",
+    "event_label_path",
+    "frames_per_second",
+    "load_event_labels",
+    "load_ground_truth",
+    "load_run_report",
+    "run_report_path",
+    "write_run_report",
+]

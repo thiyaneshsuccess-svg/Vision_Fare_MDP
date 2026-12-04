@@ -55,6 +55,8 @@ class RunSummary:
     mean_inference_ms: float | None
     event_log: str
     annotated_video: str | None
+    # Every logged event, for evaluation against manual per-event labels.
+    logged_events: tuple[PassengerEvent, ...] = ()
 
 
 def video_id_for(config: AppConfig) -> str:
@@ -205,6 +207,7 @@ class CountingPipeline:
                 if self._annotated_writer is not None
                 else None
             ),
+            logged_events=tuple(events),
         )
 
 
