@@ -403,6 +403,60 @@ PYTHONPATH=src .venv/Scripts/python.exe scripts/demo_journey.py
 .venv/Scripts/python.exe -m pytest -q
 ```
 
+### Two-camera configuration
+
+`configs/entry_camera.yaml` and `configs/exit_camera.yaml` use the same
+`output.session_db` (`results/journey-sessions.db`) while keeping separate
+`event_log`, `annotated_video`, `alert_log` and event database paths. Both use
+the same `journey.bus_id`, `route_id` and `trip_id`. Entry and exit processes
+therefore share journey identity while their event logs remain separate.
+
+### Biometric data protection
+
+Journey sessions store temporary face embeddings only. They are never images,
+crops or templates. Persisted embeddings are encrypted at rest with a local key
+loaded from `VISIONFARE_BIOMETRIC_KEY` or created in a sidecar key file beside
+the SQLite database. Embeddings are cleared when a journey settles or expires,
+and `JourneySessionStore` supports `delete`, `delete_session`, `delete_journey`,
+`purge_expired` and `purge_retained` (retention defaults to 24 hours). Biometric
+embeddings are never written to public logs, dashboard responses or ordinary
+event exports. This is a prototype protection mechanism, not a production
+biometric security assessment.
+
+### Persistent simulated payments
+
+`PaymentLedger` now uses SQLite (`results/payments.db` beside or derived from
+the configured ledger path) as authoritative storage and mirrors transactions to
+JSONL. Each settlement has a unique transaction ID, journey/session ID, amount,
+currency, timestamp and status. A unique partial index prevents duplicate
+charges for one session, including after an application restart. Interrupted
+attempts do not become completed charges. Payment remains simulated: no UPI,
+banking or financial service is integrated.
+
+### Computer-vision validation support
+
+`scripts/generate_synthetic_video.py` creates a synthetic doorway video with
+moving person-like rectangles for wiring tests only. It does not support claims
+about real-world detection accuracy. Real doorway footage must be sourced with
+consent and documented separately.
+
+### Ground-truth evaluation
+
+`data/ground_truth_template.csv` provides the manually labelled event CSV
+format. Real evaluation remains blocked until consented footage and hand counts
+exist.
+
+### Demonstration
+
+```bash
+PYTHONPATH=src .venv/Scripts/python.exe scripts/generate_synthetic_video.py --output data/videos/synthetic-doorway.mp4
+PYTHONPATH=src .venv/Scripts/python.exe scripts/run_video.py --config configs/entry_camera.yaml
+PYTHONPATH=src .venv/Scripts/python.exe scripts/run_video.py --config configs/exit_camera.yaml
+```
+
+The two camera processes share `results/journey-sessions.db`; their event logs
+remain separate.
+
 ### Known limitations
 
 - No real doorway clip has been counted; detection/tracking/crossing numbers
@@ -413,6 +467,5 @@ PYTHONPATH=src .venv/Scripts/python.exe scripts/demo_journey.py
   writers rely on SQLite locking and the 24-hour TTL.
 - A crash between closing a journey and charging it can leave an uncharged
   journey; the driver alert flow is the recovery path.
-- Payment ledger duplicate prevention is per process unless the same ledger
-  file is shared; the shared session store prevents duplicate settlement of
-  the same journey.
+- Payment records are simulated and stored locally; duplicate prevention
+  survives restarts when the same SQLite/JSONL ledger path is shared.

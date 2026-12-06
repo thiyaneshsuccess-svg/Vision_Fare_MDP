@@ -1,0 +1,57 @@
+# VisionFare two-camera demo: EXIT camera configuration.
+# session_db must match entry_camera.yaml so both processes share journeys.
+video:
+  source: "data/videos/sample.mp4"
+  camera_id: "exit-cam-01"
+
+detector:
+  model_path: "models/yolo11n.pt"
+  confidence_threshold: 0.35
+  imgsz: 640
+  device: "cpu"
+
+tracking:
+  backend: "deepsort"
+  max_age: 30
+
+crossing:
+  mode: "line"
+  line_start: [0.50, 0.20]
+  line_end: [0.50, 0.90]
+  direction_a_to_b: "alighting"
+  minimum_movement_pixels: 20
+  cooldown_frames: 30
+
+validation:
+  accepted_minimum_confidence: 0.50
+  uncertain_minimum_confidence: 0.30
+  maximum_anchor_gap_frames: 30
+
+output:
+  event_log: "results/exit-events.jsonl"
+  annotated_video: "results/exit-annotated.mp4"
+  alert_log: "results/exit-alerts.jsonl"
+  event_db: "results/exit-events.db"
+  session_db: "results/journey-sessions.db"
+
+journey:
+  bus_id: "bus-01"
+  route_id: "route-14"
+  trip_id: "demo-trip-01"
+  stop_id: "stop-2"
+
+identity:
+  enabled: true
+  model: "auraface"
+  match_threshold: 0.45
+  ambiguity_margin: 0.05
+  session_timeout_frames: 0
+  session_ttl_hours: 24
+  liveness_minimum_score: 0.5
+
+billing:
+  currency: "INR"
+  boarding_fare_minor: 1500
+  per_km_minor: 0
+  charge_on_exit: true
+  ledger_path: "results/payments.jsonl"

@@ -16,6 +16,7 @@ the face sessions it settles.
 from __future__ import annotations
 
 import json
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,12 @@ def _check_amount(amount_minor: object) -> int:
     return amount_minor
 
 
+def _now_iso() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat()
+
+
 @dataclass(frozen=True, slots=True)
 class PaymentTransaction:
     """One immutable ledger line, charge or refund."""
@@ -52,6 +59,8 @@ class PaymentTransaction:
     currency: str
     status: str
     reason: str | None = None
+    created_at: str | None = None
+    original_transaction_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.transaction_id:
@@ -73,6 +82,20 @@ class PaymentTransaction:
             )
         if self.status == REFUNDED and not self.reason:
             raise ValueError("a refund needs the reason it was issued")
+        if self.created_at is None:
+            from datetime import datetime, timezone
+
+            object.__setattr__(
+                self, "created_at", datetime.now(timezone.utc).isoformat()
+            )
+
+    @property
+    def timestamp(self) -> str:
+        return self.created_at or ""
+
+    @property
+    def journey_id(self) -> str:
+        return self.session_id
 
     @property
     def signed_minor(self) -> int:
@@ -96,20 +119,153 @@ class PaymentTransaction:
 class PaymentLedger:
     """Append-only payment transactions for this run."""
 
-    def __init__(self, path: str | Path | None = None) -> None:
+    def __init__(
+        self, path: str | Path | None = None, *, db_path: str | Path | None = None
+    ) -> None:
         if path is not None and (
             isinstance(path, bool) or not isinstance(path, (str, Path))
         ):
             raise PaymentError(
                 f"ledger path must be a file path, got {type(path).__name__}"
             )
+        if db_path is None and path is not None:
+            candidate = Path(path)
+            if candidate.suffix.lower() in {".db", ".sqlite", ".sqlite3"}:
+                db_path = candidate
+                path = None
+            else:
+                db_path = candidate.with_suffix(".db")
         self._path = Path(path) if path is not None else None
+        self._db_path = Path(db_path) if db_path is not None else None
         self._transactions: list[PaymentTransaction] = []
         self._refunded: set[str] = set()
+        self._db_init_error: PaymentError | None = None
+        if self._db_path is not None:
+            try:
+                self._init_db()
+            except PaymentError as exc:
+                self._db_init_error = exc
+                self._db_path = None
 
     @property
     def path(self) -> Path | None:
         return self._path
+
+    @property
+    def db_path(self) -> Path | None:
+        return self._db_path
+
+    def _connect(self) -> sqlite3.Connection:
+        assert self._db_path is not None
+        connection = sqlite3.connect(str(self._db_path), timeout=30.0)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def _init_db(self) -> None:
+        assert self._db_path is not None
+        try:
+            self._db_path.parent.mkdir(parents=True, exist_ok=True)
+            connection = sqlite3.connect(str(self._db_path), timeout=30.0)
+            connection.row_factory = sqlite3.Row
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS payment_transactions (
+                    transaction_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    video_id TEXT NOT NULL,
+                    event_id TEXT,
+                    amount_minor INTEGER NOT NULL,
+                    currency TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    reason TEXT,
+                    created_at TEXT NOT NULL,
+                    original_transaction_id TEXT
+                )"""
+            )
+            connection.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS "
+                "payment_one_charge_per_session "
+                "ON payment_transactions(session_id) "
+                "WHERE status = 'charged'"
+            )
+            connection.commit()
+            self._load_from_db(connection)
+            connection.close()
+        except (OSError, sqlite3.Error) as exc:
+            raise PaymentError(
+                f"cannot write payment ledger {self._path or self._db_path}: {exc}"
+            ) from exc
+
+    def _load_from_db(self, connection: sqlite3.Connection) -> None:
+        rows = connection.execute(
+            "SELECT COUNT(*) AS count FROM payment_transactions"
+        ).fetchone()
+        if (
+            int(rows["count"]) == 0
+            and self._path is not None
+            and self._path.is_file()
+        ):
+            self._import_jsonl(connection)
+        loaded = connection.execute(
+            "SELECT * FROM payment_transactions ORDER BY created_at, rowid"
+        ).fetchall()
+        for row in loaded:
+            if row["status"] == "pending":
+                continue
+            transaction = PaymentTransaction(
+                transaction_id=row["transaction_id"],
+                session_id=row["session_id"],
+                video_id=row["video_id"],
+                event_id=row["event_id"],
+                amount_minor=int(row["amount_minor"]),
+                currency=row["currency"],
+                status=row["status"],
+                reason=row["reason"],
+                created_at=row["created_at"],
+                original_transaction_id=row["original_transaction_id"],
+            )
+            self._transactions.append(transaction)
+            if transaction.status == REFUNDED and transaction.original_transaction_id:
+                self._refunded.add(transaction.original_transaction_id)
+
+    def _import_jsonl(self, connection: sqlite3.Connection) -> None:
+        try:
+            text = self._path.read_text(encoding="utf-8")
+        except OSError:
+            return
+        for line in text.splitlines():
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            transaction_id = record.get("transaction_id")
+            session_id = record.get("session_id")
+            video_id = record.get("video_id")
+            if not transaction_id or not session_id or not video_id:
+                continue
+            connection.execute(
+                """INSERT OR IGNORE INTO payment_transactions (
+                    transaction_id, session_id, video_id, event_id,
+                    amount_minor, currency, status, reason, created_at,
+                    original_transaction_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    transaction_id,
+                    session_id,
+                    video_id,
+                    record.get("event_id"),
+                    int(record.get("amount_minor", 0)),
+                    record.get("currency", "INR"),
+                    record.get("status", CHARGED),
+                    record.get("reason"),
+                    _now_iso(),
+                    None,
+                ),
+            )
+        connection.commit()
 
     @property
     def transactions(self) -> tuple[PaymentTransaction, ...]:
@@ -128,6 +284,30 @@ class PaymentLedger:
                 and transaction.status == CHARGED
             ):
                 return transaction
+        if self._db_path is not None:
+            try:
+                connection = self._connect()
+                row = connection.execute(
+                    "SELECT * FROM payment_transactions "
+                    "WHERE session_id = ? AND status = 'charged'",
+                    (session_id,),
+                ).fetchone()
+                connection.close()
+            except (OSError, sqlite3.Error):
+                return None
+            if row is not None:
+                return PaymentTransaction(
+                    transaction_id=row["transaction_id"],
+                    session_id=row["session_id"],
+                    video_id=row["video_id"],
+                    event_id=row["event_id"],
+                    amount_minor=int(row["amount_minor"]),
+                    currency=row["currency"],
+                    status=row["status"],
+                    reason=row["reason"],
+                    created_at=row["created_at"],
+                    original_transaction_id=row["original_transaction_id"],
+                )
         return None
 
     def charge(
@@ -138,6 +318,7 @@ class PaymentLedger:
         amount_minor: int,
         currency: str,
         event_id: str | None = None,
+        journey_id: str | None = None,
     ) -> PaymentTransaction:
         """Record one charge for one settled journey."""
         if not isinstance(session_id, str) or not session_id:
@@ -150,6 +331,8 @@ class PaymentLedger:
                 f"session {session_id!r} is already charged by transaction "
                 f"{existing.transaction_id!r}; one journey is billed once"
             )
+        if self._db_init_error is not None:
+            raise self._db_init_error
         try:
             transaction = PaymentTransaction(
                 transaction_id=str(uuid4()),
@@ -207,6 +390,34 @@ class PaymentLedger:
 
     def _record(self, transaction: PaymentTransaction) -> None:
         self._transactions.append(transaction)
+        if self._db_path is not None:
+            try:
+                connection = self._connect()
+                connection.execute(
+                    """INSERT INTO payment_transactions (
+                        transaction_id, session_id, video_id, event_id,
+                        amount_minor, currency, status, reason, created_at,
+                        original_transaction_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        transaction.transaction_id,
+                        transaction.session_id,
+                        transaction.video_id,
+                        transaction.event_id,
+                        transaction.amount_minor,
+                        transaction.currency,
+                        transaction.status,
+                        transaction.reason,
+                        transaction.created_at,
+                        transaction.original_transaction_id,
+                    ),
+                )
+                connection.commit()
+                connection.close()
+            except (OSError, sqlite3.Error) as exc:
+                raise PaymentError(
+                    f"cannot write payment ledger {self._db_path}: {exc}"
+                ) from exc
         if self._path is None:
             return
         try:
