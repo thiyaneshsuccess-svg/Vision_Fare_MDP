@@ -25,13 +25,16 @@ hand-edited is refused instead of scored.
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from ..contracts import PassengerEvent
 
 # Bumped only when a field is added, removed or given another meaning.
-SCHEMA_VERSION = 1
+# 2 adds bus_id, route_id and trip_id (which bus/route/trip a crossing
+# belongs to). 3 adds stop_id (the stop or doorway it happened at).
+SCHEMA_VERSION = 3
 
 
 class EventLogError(RuntimeError):
@@ -52,24 +55,39 @@ def _record(event: PassengerEvent) -> dict[str, Any]:
         "validation_status": event.validation_status,
         "confidence": event.confidence,
         "reason_codes": list(event.reason_codes),
+        "bus_id": event.bus_id,
+        "route_id": event.route_id,
+        "trip_id": event.trip_id,
+        "stop_id": event.stop_id,
     }
 
 
 class EventLogger:
     """Append-only JSONL writer for :class:`PassengerEvent` records."""
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(
+        self, path: str | Path, *, db_path: str | Path | None = None
+    ) -> None:
         if isinstance(path, bool) or not isinstance(path, (str, Path)):
             raise EventLogError(
                 "event log path must be a file path, "
                 f"got {type(path).__name__}"
             )
         self._path = Path(path)
+        if db_path is not None and (
+            isinstance(db_path, bool) or not isinstance(db_path, (str, Path))
+        ):
+            raise EventLogError(
+                "event db path must be a file path, "
+                f"got {type(db_path).__name__}"
+            )
+        self._db_path = Path(db_path) if db_path is not None else None
         self._seen: set[str] = set()
         # Events this log already held before this run, per clip.
         self._prior_videos: dict[str, int] = {}
         self._loaded = False
         self._handle: Any | None = None
+        self._db: Any | None = None
         self._written = 0
         self._closed = False
 
@@ -212,13 +230,90 @@ class EventLogger:
             raise EventLogError(
                 f"cannot write event log {self._path}: {exc}"
             ) from exc
+        self._mirror_db(event)
         self._seen.add(event.event_id)
         self._written += 1
+
+    def _open_db(self) -> None:
+        if self._db is not None or self._db_path is None:
+            return
+        try:
+            self._db_path.parent.mkdir(parents=True, exist_ok=True)
+            connection = sqlite3.connect(str(self._db_path))
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS passenger_events (
+                    event_id TEXT PRIMARY KEY,
+                    video_id TEXT NOT NULL,
+                    camera_id TEXT,
+                    track_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    frame_number INTEGER NOT NULL,
+                    timestamp_seconds REAL NOT NULL,
+                    validation_status TEXT NOT NULL,
+                    confidence REAL,
+                    reason_codes TEXT NOT NULL,
+                    bus_id TEXT,
+                    route_id TEXT,
+                    trip_id TEXT,
+                    stop_id TEXT
+                )"""
+            )
+            connection.commit()
+        except (OSError, sqlite3.Error) as exc:
+            raise EventLogError(
+                f"cannot open event db {self._db_path}: {exc}"
+            ) from exc
+        self._db = connection
+
+    def _mirror_db(self, event: PassengerEvent) -> None:
+        if self._db_path is None:
+            return
+        if self._db is None:
+            self._open_db()
+        assert self._db is not None
+        try:
+            self._db.execute(
+                """INSERT INTO passenger_events (
+                    event_id, video_id, camera_id, track_id, event_type,
+                    frame_number, timestamp_seconds, validation_status,
+                    confidence, reason_codes, bus_id, route_id, trip_id,
+                    stop_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    event.event_id,
+                    event.video_id,
+                    event.camera_id,
+                    event.track_id,
+                    event.event_type,
+                    event.frame_number,
+                    event.timestamp_seconds,
+                    event.validation_status,
+                    event.confidence,
+                    json.dumps(list(event.reason_codes), ensure_ascii=False),
+                    event.bus_id,
+                    event.route_id,
+                    event.trip_id,
+                    event.stop_id,
+                ),
+            )
+            self._db.commit()
+        except sqlite3.Error as exc:
+            raise EventLogError(
+                f"cannot write event db {self._db_path}: {exc}"
+            ) from exc
 
     def close(self) -> None:
         if self._handle is not None:
             self._handle.close()
             self._handle = None
+        if self._db is not None:
+            try:
+                self._db.close()
+            except sqlite3.Error as exc:
+                raise EventLogError(
+                    f"cannot close event db {self._db_path}: {exc}"
+                ) from exc
+            self._db = None
         elif not self._written and not self._closed:
             # A run with zero events still owns an (empty) log, so the output
             # path always names what this run produced. An existing log is
@@ -258,6 +353,10 @@ _EVENT_FIELDS: tuple[str, ...] = (
     "validation_status",
     "confidence",
     "reason_codes",
+    "bus_id",
+    "route_id",
+    "trip_id",
+    "stop_id",
 )
 
 
@@ -312,6 +411,13 @@ def _event_from_record(
             f"{path}: line {number} 'camera_id' must be null or a string, "
             f"got {camera_id!r}"
         )
+    for name in ("bus_id", "route_id", "trip_id", "stop_id"):
+        value = record[name]
+        if value is not None and not isinstance(value, str):
+            raise EventLogError(
+                f"{path}: line {number} '{name}' must be null or a string, "
+                f"got {value!r}"
+            )
     try:
         return PassengerEvent(
             event_id=record["event_id"],
@@ -324,6 +430,10 @@ def _event_from_record(
             confidence=None if confidence is None else float(confidence),
             reason_codes=tuple(reason_codes),
             camera_id=camera_id,
+            bus_id=record["bus_id"],
+            route_id=record["route_id"],
+            trip_id=record["trip_id"],
+            stop_id=record["stop_id"],
         )
     except (TypeError, ValueError) as exc:
         raise EventLogError(
@@ -380,6 +490,149 @@ def read_event_log(path: str | Path) -> tuple[PassengerEvent, ...]:
             raise EventLogError(
                 f"{log_path}: event {event.event_id!r} appears more than "
                 "once, so the log cannot be scored"
+            )
+        seen.add(event.event_id)
+        events.append(event)
+    return tuple(events)
+
+
+def backfill_event_db(db_path: str | Path, events: Sequence[PassengerEvent]) -> int:
+    """Insert events missing from the SQLite mirror; returns number inserted."""
+    if isinstance(db_path, bool) or not isinstance(db_path, (str, Path)):
+        raise EventLogError(
+            f"event db path must be a file path, got {type(db_path).__name__}"
+        )
+    path = Path(db_path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(str(path))
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS passenger_events (
+                event_id TEXT PRIMARY KEY,
+                video_id TEXT NOT NULL,
+                camera_id TEXT,
+                track_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                frame_number INTEGER NOT NULL,
+                timestamp_seconds REAL NOT NULL,
+                validation_status TEXT NOT NULL,
+                confidence REAL,
+                reason_codes TEXT NOT NULL,
+                bus_id TEXT,
+                route_id TEXT,
+                trip_id TEXT,
+                stop_id TEXT
+            )"""
+        )
+        inserted = 0
+        for event in events:
+            cursor = connection.execute(
+                """INSERT OR IGNORE INTO passenger_events (
+                    event_id, video_id, camera_id, track_id, event_type,
+                    frame_number, timestamp_seconds, validation_status,
+                    confidence, reason_codes, bus_id, route_id, trip_id,
+                    stop_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    event.event_id,
+                    event.video_id,
+                    event.camera_id,
+                    event.track_id,
+                    event.event_type,
+                    event.frame_number,
+                    event.timestamp_seconds,
+                    event.validation_status,
+                    event.confidence,
+                    json.dumps(list(event.reason_codes), ensure_ascii=False),
+                    event.bus_id,
+                    event.route_id,
+                    event.trip_id,
+                    event.stop_id,
+                ),
+            )
+            inserted += cursor.rowcount
+        connection.commit()
+        connection.close()
+    except (OSError, sqlite3.Error) as exc:
+        raise EventLogError(f"cannot backfill event db {path}: {exc}") from exc
+    return inserted
+
+
+def read_event_db(path: str | Path) -> tuple[PassengerEvent, ...]:
+    """Read a SQLite event mirror back into events.
+
+    Every column is validated through the :class:`PassengerEvent` contract, so a
+    hand-edited or schema-mismatched database is refused instead of scored.
+    """
+    if isinstance(path, bool) or not isinstance(path, (str, Path)):
+        raise EventLogError(
+            f"event db path must be a file path, got {type(path).__name__}"
+        )
+    db_path = Path(path)
+    if not db_path.is_file():
+        raise EventLogError(f"{db_path}: event db not found")
+    try:
+        connection = sqlite3.connect(str(db_path))
+        cursor = connection.execute(
+            "SELECT event_id, video_id, camera_id, track_id, event_type, "
+            "frame_number, timestamp_seconds, validation_status, confidence, "
+            "reason_codes, bus_id, route_id, trip_id, stop_id "
+            "FROM passenger_events ORDER BY rowid"
+        )
+        rows = cursor.fetchall()
+        connection.close()
+    except sqlite3.Error as exc:
+        raise EventLogError(f"cannot read event db {db_path}: {exc}") from exc
+
+    events: list[PassengerEvent] = []
+    seen: set[str] = set()
+    for row in rows:
+        (
+            event_id,
+            video_id,
+            camera_id,
+            track_id,
+            event_type,
+            frame_number,
+            timestamp_seconds,
+            validation_status,
+            confidence,
+            reason_codes_raw,
+            bus_id,
+            route_id,
+            trip_id,
+            stop_id,
+        ) = row
+        try:
+            reason_codes = tuple(json.loads(reason_codes_raw))
+        except (json.JSONDecodeError, TypeError) as exc:
+            raise EventLogError(
+                f"{db_path}: invalid reason_codes {reason_codes_raw!r}: {exc}"
+            ) from exc
+        try:
+            event = PassengerEvent(
+                event_id=event_id,
+                video_id=video_id,
+                track_id=track_id,
+                event_type=event_type,
+                frame_number=frame_number,
+                timestamp_seconds=float(timestamp_seconds),
+                validation_status=validation_status,
+                confidence=None if confidence is None else float(confidence),
+                reason_codes=reason_codes,
+                camera_id=camera_id,
+                bus_id=bus_id,
+                route_id=route_id,
+                trip_id=trip_id,
+                stop_id=stop_id,
+            )
+        except (TypeError, ValueError) as exc:
+            raise EventLogError(
+                f"{db_path}: invalid passenger event: {exc}"
+            ) from exc
+        if event.event_id in seen:
+            raise EventLogError(
+                f"{db_path}: event {event.event_id!r} appears more than once"
             )
         seen.add(event.event_id)
         events.append(event)

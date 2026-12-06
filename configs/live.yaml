@@ -1,0 +1,67 @@
+# MTC VisionFare - live webcam test scenario.
+#
+# Run the doorway on camera 0 with face identity enabled:
+#
+#   PYTHONPATH=src python scripts/run_video.py --config configs/live.yaml \
+#       --show --max-frames 900
+#
+# The values below are the same starting points as configs/default.yaml. They have
+# been exercised only on synthetic frames, so they are not calibrated on this
+# camera: tune the doorway line and direction against what the window shows.
+video:
+  source: 0
+  camera_id: "door-cam-live"
+
+detector:
+  model_path: "models/yolo11n.pt"
+  confidence_threshold: 0.35
+  imgsz: 640
+  device: "cpu"
+
+tracking:
+  backend: "deepsort"
+  max_age: 30
+
+crossing:
+  mode: "line"
+  # Normalized (0..1) line endpoints, converted with the current frame size.
+  line_start: [0.50, 0.20]
+  line_end: [0.50, 0.90]
+  # Confirm this per camera: walking A -> B is boarding for this doorway.
+  direction_a_to_b: "boarding"
+  minimum_movement_pixels: 20
+  cooldown_frames: 30
+
+validation:
+  accepted_minimum_confidence: 0.50
+  uncertain_minimum_confidence: 0.30
+  maximum_anchor_gap_frames: 30
+
+# A separate log from the clip runs. Every live test is its own session, so
+# its events carry a camera-0-<start>-<run> identifier: a second live test
+# appends to this log instead of being refused. A second run of the same clip
+# is still refused (that refusal is the guarantee, not a bug).
+output:
+  event_log: "results/live-events.jsonl"
+  annotated_video: "results/live-annotated.mp4"
+  alert_log: "results/live-alerts.jsonl"
+  event_db: "results/live-events.db"
+
+# Face identity -> journey session -> flat fare. The AuraFace weights (~250 MB,
+# SHA-256 verified by UniFace) download on the first face, so the first run is
+# slow. match_threshold and liveness_minimum_score are starting points to
+# measure on this doorway, never a calibration.
+identity:
+  enabled: true
+  match_threshold: 0.35
+  ambiguity_margin: 0.05
+  session_timeout_frames: 0   # 0 = no frame limit; the 24 h TTL decides
+  session_ttl_hours: 24
+  liveness_minimum_score: 0.2
+
+billing:
+  currency: "INR"
+  boarding_fare_minor: 500
+  per_km_minor: 0
+  charge_on_exit: true
+  ledger_path: "results/live-payments.jsonl"

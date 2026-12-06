@@ -76,6 +76,31 @@ def test_uncertain_events_keep_reason_codes():
     assert event.reason_codes == ("short_track_continuity", "low_detector_confidence")
 
 
+def test_events_carry_bus_route_and_trip_but_no_passenger_identity():
+    crossing = CandidateCrossing(
+        track_id="temporary-7", direction="A_TO_B", frame_number=5, timestamp_seconds=0.2
+    )
+    event = PassengerEvent.from_crossing(
+        crossing,
+        video_id="clip-01",
+        event_type="boarding",
+        bus_id="bus-01",
+        route_id="route-14",
+        trip_id="2026-12-04-0830",
+    )
+    assert (event.bus_id, event.route_id, event.trip_id) == (
+        "bus-01",
+        "route-14",
+        "2026-12-04-0830",
+    )
+    # The track ID is still a temporary technical identifier, not a person.
+    assert event.track_id == "temporary-7"
+    with pytest.raises(ValueError, match="bus_id"):
+        PassengerEvent.from_crossing(
+            crossing, video_id="clip-01", event_type="boarding", bus_id="  "
+        )
+
+
 def test_contracts_are_immutable():
     observation = TrackObservation.from_detection(_detection(), track_id="temporary-7")
     with pytest.raises(dataclasses.FrozenInstanceError):

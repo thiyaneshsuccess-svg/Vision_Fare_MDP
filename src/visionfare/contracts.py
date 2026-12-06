@@ -164,6 +164,14 @@ class PassengerEvent:
     confidence: float | None = None
     reason_codes: tuple[str, ...] = ()
     camera_id: str | None = None
+    # Which bus, route and trip this camera was recording. These label the
+    # vehicle and the journey; they never identify the passenger.
+    bus_id: str | None = None
+    route_id: str | None = None
+    trip_id: str | None = None
+    # The stop or doorway this crossing happened at: the origin and the
+    # destination of a distance fare, never a person.
+    stop_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.event_id:
@@ -182,6 +190,18 @@ class PassengerEvent:
         _check_frame(self.frame_number, self.timestamp_seconds)
         if self.confidence is not None and not 0.0 <= self.confidence <= 1.0:
             raise ValueError(f"confidence must be within [0, 1], got {self.confidence!r}")
+        for name, value in (
+            ("bus_id", self.bus_id),
+            ("route_id", self.route_id),
+            ("trip_id", self.trip_id),
+            ("stop_id", self.stop_id),
+        ):
+            if value is not None and (
+                not isinstance(value, str) or not value.strip()
+            ):
+                raise ValueError(
+                    f"{name} must be None or a non-empty string, got {value!r}"
+                )
 
     @classmethod
     def from_crossing(
@@ -194,6 +214,10 @@ class PassengerEvent:
         confidence: float | None = None,
         reason_codes: Sequence[str] = (),
         camera_id: str | None = None,
+        bus_id: str | None = None,
+        route_id: str | None = None,
+        trip_id: str | None = None,
+        stop_id: str | None = None,
     ) -> "PassengerEvent":
         return cls(
             event_id=str(uuid4()),
@@ -206,4 +230,8 @@ class PassengerEvent:
             confidence=confidence,
             reason_codes=tuple(reason_codes),
             camera_id=camera_id,
+            bus_id=bus_id,
+            route_id=route_id,
+            trip_id=trip_id,
+            stop_id=stop_id,
         )

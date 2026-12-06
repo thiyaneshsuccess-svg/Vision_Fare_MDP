@@ -19,6 +19,9 @@ Point = tuple[float, float]
 CROSSING_MODES: tuple[str, ...] = ("line", "zones")
 TRACKER_BACKENDS: tuple[str, ...] = ("deepsort", "bytetrack")
 DIRECTION_EVENT_TYPES: tuple[str, ...] = ("boarding", "alighting")
+# The face model this build is wired to: AuraFace v1 (Apache-2.0),
+# loaded through UniFace on ONNX Runtime.
+IDENTITY_MODELS: tuple[str, ...] = ("auraface",)
 
 _SECTION_KEYS: dict[str, tuple[str, ...]] = {
     "video": ("source", "camera_id"),
@@ -39,8 +42,50 @@ _SECTION_KEYS: dict[str, tuple[str, ...]] = {
         "uncertain_minimum_confidence",
         "maximum_anchor_gap_frames",
     ),
-    "output": ("event_log", "annotated_video"),
+    "output": ("event_log", "annotated_video", "alert_log", "event_db"),
+    # Optional: labels the bus/route/trip/stop on every event of this clip.
+    "journey": ("bus_id", "route_id", "trip_id", "stop_id", "stops"),
+    # Optional: face identity -> journey session -> payment.
+    "identity": (
+        "enabled",
+        "model",
+        "model_path",
+        "match_threshold",
+        "ambiguity_margin",
+        "session_timeout_frames",
+        "session_ttl_hours",
+        "liveness_minimum_score",
+    ),
+    "billing": (
+        "currency",
+        "boarding_fare_minor",
+        "per_km_minor",
+        "minimum_fare_minor",
+        "maximum_fare_minor",
+        "charge_on_exit",
+        "ledger_path",
+    ),
+    # Optional: the vehicle's position feed, which names the stop a crossing
+    # happened at when no fixed doorway stop is set.
+    "vehicle": (
+        "bus_id",
+        "trip_id",
+        "gps_trace",
+        "stop_radius_m",
+        "maximum_fix_gap_seconds",
+    ),
 }
+
+# These sections may be absent; every other section must be present.
+_OPTIONAL_SECTIONS: tuple[str, ...] = (
+    "journey",
+    "identity",
+    "billing",
+    "vehicle",
+)
+_REQUIRED_SECTIONS: tuple[str, ...] = tuple(
+    name for name in _SECTION_KEYS if name not in _OPTIONAL_SECTIONS
+)
 
 
 class ConfigError(ValueError):
@@ -92,6 +137,86 @@ class ValidationConfig:
 class OutputConfig:
     event_log: str
     annotated_video: str
+    alert_log: str | None = None
+    event_db: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RouteStop:
+    """One stop of the route: its ID, distance from the first stop, and place.
+
+    The coordinates are optional: a flat fare or a fixed doorway stop never
+    needs them, and they are required only when a GPS trace names the stop.
+    """
+
+    stop_id: str
+    distance_m: int
+    latitude: float | None = None
+    longitude: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class IdentityConfig:
+    """Face identity settings.
+
+    ``model_path`` is the directory where UniFace caches and verifies the
+    AuraFace weights; unset, UniFace's own cache is used and the weights are
+    downloaded on first use. The threshold and the ambiguity margin start
+    from published AuraFace measurements, not from a calibration on this
+    footage.
+
+    ``liveness_minimum_score`` is the passive anti-spoofing threshold
+    (MiniFASNet, through UniFace): a face that scores below it opens and
+    closes no journey and raises a driver alert. Like the match threshold,
+    0.5 is a starting point to measure on these doorways, not a calibration,
+    and anti-spoofing can still be fooled by a good screen or a replay.
+    """
+
+    enabled: bool
+    match_threshold: float
+    ambiguity_margin: float
+    session_timeout_frames: int
+    model: str = "auraface"
+    model_path: str | None = None
+    session_ttl_hours: float = 24.0
+    liveness_minimum_score: float = 0.5
+
+
+@dataclass(frozen=True, slots=True)
+class BillingConfig:
+    """Fare and ledger settings: flat, or by distance with ``per_km_minor``."""
+
+    currency: str
+    boarding_fare_minor: int
+    per_km_minor: int = 0
+    minimum_fare_minor: int | None = None
+    maximum_fare_minor: int | None = None
+    charge_on_exit: bool = True
+    ledger_path: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class VehicleConfig:
+    """The vehicle position feed that names the stop of a crossing."""
+
+    bus_id: str | None = None
+    trip_id: str | None = None
+    gps_trace: str | None = None
+    stop_radius_m: float = 75.0
+    maximum_fix_gap_seconds: float = 120.0
+
+
+@dataclass(frozen=True, slots=True)
+class JourneyConfig:
+    """Which bus/route/trip/stop the camera was on; labels, not a person."""
+
+    bus_id: str | None = None
+    route_id: str | None = None
+    trip_id: str | None = None
+    # The stop this doorway is at: the origin of a distance fare.
+    stop_id: str | None = None
+    # The route's stops with cumulative distances, for a distance fare.
+    stops: tuple[RouteStop, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +228,10 @@ class AppConfig:
     crossing: CrossingConfig
     validation: ValidationConfig
     output: OutputConfig
+    journey: JourneyConfig
+    vehicle: VehicleConfig
+    identity: IdentityConfig
+    billing: BillingConfig
 
 
 class _Checker:
@@ -147,6 +276,59 @@ class _Checker:
             self.error(f"'{name}.{key}' must be a non-empty string, got {value!r}")
             return None
         return value
+
+    def boolean(
+        self, section: Mapping[str, Any], name: str, key: str
+    ) -> bool | None:
+        value = self._lookup(section, name, key, "expected true or false")
+        if value is None and key not in section:
+            return None
+        if not isinstance(value, bool):
+            self.error(f"'{name}.{key}' must be true or false, got {value!r}")
+            return None
+        return value
+
+    def optional_choice(
+        self,
+        section: Mapping[str, Any],
+        name: str,
+        key: str,
+        choices: tuple[str, ...],
+    ) -> str | None:
+        """An absent or null key is unset; anything else must be a choice."""
+        if key not in section or section[key] is None:
+            return None
+        return self.choice(section, name, key, choices)
+
+    def optional_number(
+        self,
+        section: Mapping[str, Any],
+        name: str,
+        key: str,
+        *,
+        minimum: float | None = None,
+        maximum: float | None = None,
+        integer: bool = False,
+    ) -> float | int | None:
+        """An absent or null key is unset; anything else must be a number."""
+        if key not in section or section[key] is None:
+            return None
+        return self.number(
+            section,
+            name,
+            key,
+            minimum=minimum,
+            maximum=maximum,
+            integer=integer,
+        )
+
+    def optional_string(
+        self, section: Mapping[str, Any], name: str, key: str
+    ) -> str | None:
+        """An absent or null key is unset; anything else must be a string."""
+        if key not in section or section[key] is None:
+            return None
+        return self.string(section, name, key)
 
     def choice(
         self,
@@ -238,6 +420,102 @@ class _Checker:
             points.append(point)
         return tuple(points)
 
+    def stops(
+        self, section: Mapping[str, Any], name: str, key: str
+    ) -> tuple[RouteStop, ...] | None:
+        if key not in section or section[key] is None:
+            return None
+        value = section[key]
+        if not isinstance(value, (list, tuple)) or not value:
+            self.error(
+                f"'{name}.{key}' must be a non-empty list of "
+                f"{{stop_id, distance_m}} mappings, got {value!r}"
+            )
+            return None
+        stops: list[RouteStop] = []
+        seen: set[str] = set()
+        previous = -1
+        for index, item in enumerate(value):
+            label = f"{name}.{key}[{index}]"
+            if not isinstance(item, Mapping):
+                self.error(
+                    f"'{label}' must be a mapping with stop_id and "
+                    f"distance_m, got {item!r}"
+                )
+                return None
+            unknown = sorted(
+                set(item) - {"stop_id", "distance_m", "latitude", "longitude"}
+            )
+            if unknown:
+                self.error(
+                    f"'{label}' has unknown key(s) {', '.join(unknown)} "
+                    "(allowed: stop_id, distance_m, latitude, longitude)"
+                )
+                return None
+            stop_id = item.get("stop_id")
+            distance_m = item.get("distance_m")
+            latitude = item.get("latitude")
+            longitude = item.get("longitude")
+            if (latitude is None) != (longitude is None):
+                self.error(
+                    f"'{label}' must give both latitude and longitude, or "
+                    "neither"
+                )
+                return None
+            if latitude is not None and (
+                isinstance(latitude, bool)
+                or not isinstance(latitude, (int, float))
+                or not -90.0 <= float(latitude) <= 90.0
+                or isinstance(longitude, bool)
+                or not isinstance(longitude, (int, float))
+                or not -180.0 <= float(longitude) <= 180.0
+            ):
+                self.error(
+                    f"'{label}' must give latitude within [-90, 90] and "
+                    f"longitude within [-180, 180], got {latitude!r}, "
+                    f"{longitude!r}"
+                )
+                return None
+            if not isinstance(stop_id, str) or not stop_id.strip():
+                self.error(
+                    f"'{label}.stop_id' must be a non-empty string, "
+                    f"got {stop_id!r}"
+                )
+                return None
+            if (
+                isinstance(distance_m, bool)
+                or not isinstance(distance_m, int)
+                or distance_m < 0
+            ):
+                self.error(
+                    f"'{label}.distance_m' must be a whole number of metres "
+                    f">= 0, got {distance_m!r}"
+                )
+                return None
+            if stop_id in seen:
+                self.error(
+                    f"'{label}.stop_id' repeats {stop_id!r}; every stop "
+                    "needs its own ID"
+                )
+                return None
+            if distance_m <= previous:
+                self.error(
+                    f"'{label}.distance_m' must be strictly increasing "
+                    f"along the route, got {distance_m} after {previous}"
+                )
+                return None
+            seen.add(stop_id)
+            previous = distance_m
+            stops.append(
+                RouteStop(
+                    stop_id=stop_id,
+                    distance_m=distance_m,
+                    latitude=None if latitude is None else float(latitude),
+                    longitude=None if longitude is None else float(longitude),
+                )
+            )
+        return tuple(stops)
+
     def video_source(
         self, section: Mapping[str, Any], name: str, key: str
     ) -> str | int | None:
@@ -294,7 +572,7 @@ def load_config(path: str | Path) -> AppConfig:
     raw = _parse_yaml(config_path, _read_text(config_path))
     checker = _Checker(config_path)
 
-    for section_name in _SECTION_KEYS:
+    for section_name in _REQUIRED_SECTIONS:
         if section_name not in raw:
             checker.error(f"missing required section '{section_name}'")
 
@@ -304,6 +582,10 @@ def load_config(path: str | Path) -> AppConfig:
     crossing_raw = checker.section(raw, "crossing")
     validation_raw = checker.section(raw, "validation")
     output_raw = checker.section(raw, "output")
+    journey_raw = checker.section(raw, "journey") if "journey" in raw else None
+    identity_raw = checker.section(raw, "identity") if "identity" in raw else None
+    billing_raw = checker.section(raw, "billing") if "billing" in raw else None
+    vehicle_raw = checker.section(raw, "vehicle") if "vehicle" in raw else None
 
     source = camera_id = None
     if video_raw is not None:
@@ -382,10 +664,163 @@ def load_config(path: str | Path) -> AppConfig:
                 "'validation.accepted_minimum_confidence'"
             )
 
-    event_log = annotated_video = None
+    event_log = annotated_video = alert_log = event_db = None
     if output_raw is not None:
         event_log = checker.string(output_raw, "output", "event_log")
         annotated_video = checker.string(output_raw, "output", "annotated_video")
+        alert_log = checker.optional_string(output_raw, "output", "alert_log")
+        event_db = checker.optional_string(output_raw, "output", "event_db")
+
+    identity_enabled = False
+    match_threshold = ambiguity_margin = session_timeout_frames = None
+    identity_model = identity_model_path = session_ttl_hours = None
+    liveness_minimum = None
+    if identity_raw is not None:
+        identity_enabled = checker.boolean(identity_raw, "identity", "enabled")
+        identity_model = checker.optional_choice(
+            identity_raw, "identity", "model", IDENTITY_MODELS
+        )
+        # A separate name from the detector's model_path: both sections may
+        # be present, and one must not overwrite the other.
+        identity_model_path = checker.optional_string(
+            identity_raw, "identity", "model_path"
+        )
+        match_threshold = checker.number(
+            identity_raw, "identity", "match_threshold", minimum=0.0, maximum=1.0
+        )
+        ambiguity_margin = checker.number(
+            identity_raw, "identity", "ambiguity_margin", minimum=0.0, maximum=1.0
+        )
+        session_timeout_frames = checker.number(
+            identity_raw,
+            "identity",
+            "session_timeout_frames",
+            minimum=0,
+            integer=True,
+        )
+        session_ttl_hours = checker.optional_number(
+            identity_raw,
+            "identity",
+            "session_ttl_hours",
+            minimum=0.0,
+        )
+        liveness_minimum = checker.optional_number(
+            identity_raw,
+            "identity",
+            "liveness_minimum_score",
+            minimum=0.0,
+            maximum=1.0,
+        )
+        if identity_enabled and billing_raw is None:
+            checker.error(
+                "'identity.enabled' is true but the 'billing' section is "
+                "missing, so a recognised journey would have no fare or ledger"
+            )
+
+    currency = boarding_fare_minor = charge_on_exit = ledger_path = None
+    per_km_minor = minimum_fare_minor = maximum_fare_minor = None
+    if billing_raw is not None:
+        currency = checker.string(billing_raw, "billing", "currency")
+        boarding_fare_minor = checker.number(
+            billing_raw, "billing", "boarding_fare_minor", minimum=0, integer=True
+        )
+        per_km_minor = checker.optional_number(
+            billing_raw, "billing", "per_km_minor", minimum=0, integer=True
+        )
+        minimum_fare_minor = checker.optional_number(
+            billing_raw,
+            "billing",
+            "minimum_fare_minor",
+            minimum=0,
+            integer=True,
+        )
+        maximum_fare_minor = checker.optional_number(
+            billing_raw,
+            "billing",
+            "maximum_fare_minor",
+            minimum=0,
+            integer=True,
+        )
+        if (
+            minimum_fare_minor is not None
+            and maximum_fare_minor is not None
+            and maximum_fare_minor < minimum_fare_minor
+        ):
+            checker.error(
+                "'billing.maximum_fare_minor' must be >= "
+                "'billing.minimum_fare_minor'"
+            )
+        charge_on_exit = checker.boolean(
+            billing_raw, "billing", "charge_on_exit"
+        )
+        ledger_path = checker.optional_string(
+            billing_raw, "billing", "ledger_path"
+        )
+
+    bus_id = route_id = trip_id = stop_id = None
+    stops: tuple[RouteStop, ...] | None = None
+    if journey_raw is not None:
+        bus_id = checker.optional_string(journey_raw, "journey", "bus_id")
+        route_id = checker.optional_string(journey_raw, "journey", "route_id")
+        trip_id = checker.optional_string(journey_raw, "journey", "trip_id")
+        stop_id = checker.optional_string(journey_raw, "journey", "stop_id")
+        stops = checker.stops(journey_raw, "journey", "stops")
+
+    vehicle_bus = vehicle_trip = gps_trace = None
+    stop_radius = maximum_fix_gap = None
+    if vehicle_raw is not None:
+        vehicle_bus = checker.optional_string(vehicle_raw, "vehicle", "bus_id")
+        vehicle_trip = checker.optional_string(
+            vehicle_raw, "vehicle", "trip_id"
+        )
+        gps_trace = checker.optional_string(
+            vehicle_raw, "vehicle", "gps_trace"
+        )
+        stop_radius = checker.optional_number(
+            vehicle_raw, "vehicle", "stop_radius_m", minimum=1.0
+        )
+        maximum_fix_gap = checker.optional_number(
+            vehicle_raw,
+            "vehicle",
+            "maximum_fix_gap_seconds",
+            minimum=0.0,
+        )
+
+    # A distance fare needs the stop table and a way to name this doorway's
+    # stop: either the fixed 'journey.stop_id' or the vehicle's GPS trace. A
+    # flat fare needs neither.
+    if per_km_minor is not None and per_km_minor > 0:
+        if stops is None:
+            checker.error(
+                "'billing.per_km_minor' is set, so 'journey.stops' must "
+                "list the route's stops with their cumulative distances"
+            )
+        elif stop_id is None and gps_trace is None:
+            checker.error(
+                "'billing.per_km_minor' is set, so the boarding stop must "
+                "come from 'journey.stop_id' (a fixed doorway stop) or "
+                "from 'vehicle.gps_trace' (the vehicle's position)"
+            )
+        elif (
+            stop_id is not None
+            and stop_id not in {stop.stop_id for stop in stops}
+        ):
+            checker.error(
+                f"'journey.stop_id' {stop_id!r} is not one of "
+                "'journey.stops'"
+            )
+        if gps_trace is not None:
+            missing = [
+                stop.stop_id
+                for stop in stops or ()
+                if stop.latitude is None or stop.longitude is None
+            ]
+            if missing:
+                checker.error(
+                    "'vehicle.gps_trace' is set, so every 'journey.stops' "
+                    "entry needs latitude and longitude; missing: "
+                    + ", ".join(missing)
+                )
 
     if checker.errors:
         raise ConfigError("\n".join(checker.errors))
@@ -418,5 +853,64 @@ def load_config(path: str | Path) -> AppConfig:
         output=OutputConfig(
             event_log=cast(str, event_log),
             annotated_video=cast(str, annotated_video),
+            alert_log=alert_log,
+            event_db=event_db,
+        ),
+        identity=IdentityConfig(
+            enabled=bool(identity_enabled),
+            match_threshold=float(
+                0.45 if match_threshold is None else match_threshold
+            ),
+            ambiguity_margin=float(
+                0.05 if ambiguity_margin is None else ambiguity_margin
+            ),
+            # 0 disables the frame limit: a 5-15 minute journey outlives
+            # 1800 frames (72 s at 25 fps), so the 24-hour TTL decides.
+            session_timeout_frames=int(
+                0 if session_timeout_frames is None else session_timeout_frames
+            ),
+            model=str("auraface" if identity_model is None else identity_model),
+            model_path=identity_model_path,
+            session_ttl_hours=float(
+                24.0 if session_ttl_hours is None else session_ttl_hours
+            ),
+            liveness_minimum_score=float(
+                0.5 if liveness_minimum is None else liveness_minimum
+            ),
+        ),
+        billing=BillingConfig(
+            currency=cast(str, "INR" if currency is None else currency),
+            boarding_fare_minor=int(
+                0 if boarding_fare_minor is None else boarding_fare_minor
+            ),
+            per_km_minor=int(0 if per_km_minor is None else per_km_minor),
+            minimum_fare_minor=(
+                None if minimum_fare_minor is None else int(minimum_fare_minor)
+            ),
+            maximum_fare_minor=(
+                None if maximum_fare_minor is None else int(maximum_fare_minor)
+            ),
+            charge_on_exit=bool(
+                True if charge_on_exit is None else charge_on_exit
+            ),
+            ledger_path=ledger_path,
+        ),
+        journey=JourneyConfig(
+            bus_id=bus_id,
+            route_id=route_id,
+            trip_id=trip_id,
+            stop_id=stop_id,
+            stops=tuple(stops or ()),
+        ),
+        vehicle=VehicleConfig(
+            bus_id=vehicle_bus,
+            trip_id=vehicle_trip,
+            gps_trace=gps_trace,
+            stop_radius_m=float(
+                75.0 if stop_radius is None else stop_radius
+            ),
+            maximum_fix_gap_seconds=float(
+                120.0 if maximum_fix_gap is None else maximum_fix_gap
+            ),
         ),
     )

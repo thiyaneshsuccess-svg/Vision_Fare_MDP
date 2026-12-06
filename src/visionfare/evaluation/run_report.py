@@ -21,10 +21,13 @@ from pathlib import Path
 
 from .metrics import frames_per_second
 
+from ..events.event_logger import read_event_db, read_event_log
+
 RUN_REPORT_SCHEMA_VERSION = 1
 _REPORT_KEYS = frozenset(
-    {"schema_version", "video_id", "frames", "elapsed_seconds"}
+    {"schema_version", "video_id", "frames", "elapsed_seconds", "sessions_opened"}
 )
+_OPTIONAL_KEYS = frozenset({"sessions_opened"})
 
 
 class RunReportError(RuntimeError):
@@ -38,6 +41,7 @@ class RunReport:
     video_id: str
     frames: int
     elapsed_seconds: float
+    sessions_opened: int = 0
 
     def __post_init__(self) -> None:
         if not isinstance(self.video_id, str) or not self.video_id.strip():
@@ -61,6 +65,15 @@ class RunReport:
                 "elapsed_seconds must be positive, "
                 f"got {self.elapsed_seconds!r}"
             )
+        if (
+            isinstance(self.sessions_opened, bool)
+            or not isinstance(self.sessions_opened, int)
+            or self.sessions_opened < 0
+        ):
+            raise ValueError(
+                f"sessions_opened must be a non-negative integer, "
+                f"got {self.sessions_opened!r}"
+            )
 
     @property
     def fps(self) -> float:
@@ -83,6 +96,7 @@ def write_run_report(
     video_id: str,
     frames: int,
     elapsed_seconds: float,
+    sessions_opened: int = 0,
 ) -> RunReport:
     """Validate and write one run report, returning what was written."""
     try:
@@ -90,6 +104,7 @@ def write_run_report(
             video_id=video_id,
             frames=frames,
             elapsed_seconds=elapsed_seconds,
+            sessions_opened=sessions_opened,
         )
     except ValueError as exc:
         raise RunReportError(str(exc)) from exc
@@ -99,6 +114,7 @@ def write_run_report(
         "video_id": report.video_id,
         "frames": report.frames,
         "elapsed_seconds": float(report.elapsed_seconds),
+        "sessions_opened": report.sessions_opened,
     }
     report_path = Path(path)
     try:
@@ -144,7 +160,8 @@ def load_run_report(path: str | Path) -> RunReport:
         raise RunReportError(
             f"{report_path}: unknown key(s) {', '.join(unknown)}"
         )
-    missing = sorted(_REPORT_KEYS - {"schema_version"} - set(record))
+    required = _REPORT_KEYS - {"schema_version"} - _OPTIONAL_KEYS
+    missing = sorted(required - set(record))
     if missing:
         raise RunReportError(
             f"{report_path}: missing key(s) {', '.join(missing)}"
@@ -154,6 +171,63 @@ def load_run_report(path: str | Path) -> RunReport:
             video_id=record["video_id"],
             frames=record["frames"],
             elapsed_seconds=record["elapsed_seconds"],
+            sessions_opened=record.get("sessions_opened", 0),
         )
     except ValueError as exc:
         raise RunReportError(f"{report_path}: {exc}") from exc
+
+
+def backfill_run_reports(
+    event_log: str | Path, db_path: str | Path | None = None
+) -> int:
+    """Backfill missing/zero session counts with distinct-track proxies.
+
+    Older run reports predate session tracking and carry ``sessions_opened=0``.
+    Where the event log has detections for that run, the number of distinct
+    track IDs is used as a proxy for the sessions that were opened. Reports
+    that already record a non-zero count are left untouched.
+    """
+    from collections import defaultdict
+
+    try:
+        events = list(read_event_log(event_log))
+    except Exception:  # noqa: BLE001
+        events = []
+    if db_path is not None:
+        try:
+            db_events = list(read_event_db(db_path))
+        except Exception:  # noqa: BLE001
+            db_events = []
+        seen: set[str] = {getattr(e, "event_id", "") for e in events}
+        for event in db_events:
+            if getattr(event, "event_id", "") not in seen:
+                seen.add(getattr(event, "event_id", ""))
+                events.append(event)
+
+    distinct: dict[str, set[str]] = defaultdict(set)
+    for event in events:
+        distinct[getattr(event, "video_id", "")].add(
+            getattr(event, "track_id", "")
+        )
+
+    log_path = Path(event_log)
+    updated = 0
+    for report_path in log_path.parent.glob(f"{log_path.stem}.*.run.json"):
+        try:
+            report = load_run_report(report_path)
+        except RunReportError:
+            continue
+        if report.sessions_opened != 0:
+            continue
+        count = len(distinct.get(report.video_id, ()))
+        if count <= 0:
+            continue
+        write_run_report(
+            report_path,
+            video_id=report.video_id,
+            frames=report.frames,
+            elapsed_seconds=report.elapsed_seconds,
+            sessions_opened=count,
+        )
+        updated += 1
+    return updated

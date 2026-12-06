@@ -60,9 +60,53 @@ def test_one_event_is_one_json_line_written_immediately(tmp_path):
         "validation_status": "uncertain",
         "confidence": pytest.approx(0.4),
         "reason_codes": ["confidence_below_accepted_tier"],
+        "bus_id": None,
+        "route_id": None,
+        "trip_id": None,
+        "stop_id": None,
     }
     assert logger.written == 1
     logger.close()
+
+
+def test_the_bus_route_and_trip_are_written_and_read_back(tmp_path):
+    path = tmp_path / "events.jsonl"
+    crossing = CandidateCrossing(
+        track_id="t1",
+        direction="A_TO_B",
+        frame_number=3,
+        timestamp_seconds=0.12,
+    )
+    event = PassengerEvent.from_crossing(
+        crossing,
+        video_id="clip-a",
+        event_type="boarding",
+        bus_id="bus-01",
+        route_id="route-14",
+        trip_id="2026-12-04-0830",
+        stop_id="stop-3",
+    )
+    with EventLogger(path) as logger:
+        logger.write(event)
+
+    record = json.loads(_lines(path)[0])
+    assert record["bus_id"] == "bus-01"
+    assert record["route_id"] == "route-14"
+    assert record["trip_id"] == "2026-12-04-0830"
+    assert record["stop_id"] == "stop-3"
+    assert read_event_log(path) == (event,)
+
+
+def test_reading_refuses_a_non_string_bus_id(tmp_path):
+    path = tmp_path / "events.jsonl"
+    with EventLogger(path) as logger:
+        logger.write(_event())
+    record = json.loads(_lines(path)[0])
+    record["bus_id"] = 7
+    _write_record(path, record)
+
+    with pytest.raises(EventLogError, match="bus_id"):
+        read_event_log(path)
 
 
 def test_a_different_clip_appends_to_an_existing_log(tmp_path):

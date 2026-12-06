@@ -10,10 +10,74 @@ video input -> person detection -> tracking -> directional doorway crossing
 
 Journey management, credential association, fare calculation, the ledger and the
 operator dashboard are later, staged extensions and are deliberately absent.
+Each event does carry the bus, route and trip the camera was recording (the
+optional `journey` section), so a count belongs to a vehicle and a journey
+rather than only to a file name. That labels the bus and the trip; it does not
+identify the passenger, and nothing here can deduct a fare from a person until a
+credential layer says who was at the door.
 
-No facial identification is implemented or planned. Track IDs are temporary
-technical identifiers, not passenger identities. Counting is not proof of identity
-or payment.
+**Face-based identity was approved by the owner on 2026-12-04** and replaces the
+earlier no-face-recognition scope. It is implemented as a journey-scoped session:
+the entry camera matches a face, opens a temporary session ID, and the exit camera
+matching the same face charges the configured fare and deletes the session. Only
+embeddings are held, never images or crops, and they live for one journey, not in a
+permanent gallery: a session is deleted when it settles, when the clip's frame
+limit is reached, or **24 hours** (`identity.session_ttl_hours`) after boarding.
+Track IDs remain temporary technical identifiers, not passenger identities.
+
+The face model is **AuraFace v1** (`fal/AuraFace-v1`, Apache-2.0, ResNet100 /
+ArcFace-style, 512-dimensional embeddings), loaded through **UniFace**
+(`uniface[cpu]`, pure Python + ONNX Runtime, no compiler). UniFace supplies
+SCRFD detection and 5-point alignment, downloads the weights on first use
+(SHA-256 verified, ~250 MB) and caches them in `identity.model_path` (unset:
+UniFace's own cache). `build_face_embedder` names a missing runtime, a cache
+path that is a file, or a failed load instead of substituting a descriptor, and
+a vector that is not 512-d is refused. The runtime is installed in `.venv`, so
+`identity.enabled: true` now builds the pipeline, but no face has been embedded
+on real footage yet (the weights download on the first face, and no real clip
+exists) and no fare has ever been charged for real.
+
+Fares are either **flat** or **by distance**: `billing.per_km_minor` adds a
+per-kilometre rate to the base fare in whole minor units, rounded *up* over whole
+metres from the cumulative `journey.stops` table between the boarding stop and
+the exit stop, with an optional minimum and maximum. A distance fare needs both
+`journey.stops` and a boarding stop: either the fixed doorway `journey.stop_id`
+or the vehicle's position feed (`vehicle.gps_trace`), and the config loader
+rejects one without the other.
+
+The stop is **where the vehicle was**, not what the camera saw, when a GPS
+trace is configured: a CSV of `timestamp_seconds,latitude,longitude` rows in
+clip time is checked (`src/visionfare/location/trace.py`) and matched against
+the nearest `journey.stops` entry inside `vehicle.stop_radius_m`
+(`src/visionfare/location/resolver.py`). A crossing with no trace, no fix yet,
+a stale fix (older than `vehicle.maximum_fix_gap_seconds`), no stop within the
+radius or two stops too close to choose between keeps `stop_id` null and raises
+a driver alert instead of guessing: `STOP_NOT_RESOLVED` charges nothing. Set
+`identity.session_timeout_frames: 0` to drop the old 1800-frame (72 s) limit,
+so a 5-15 minute journey is decided by the 24-hour TTL.
+
+A face scores as a **live person or a presentation attack**
+(`src/visionfare/identity/liveness.py`): UniFace's MiniFASNet passive
+anti-spoofing scores the same face box, and a score below
+`identity.liveness_minimum_score` (0.5) opens no journey, closes no journey
+and raises a driver alert instead; a face with no score is never live. This
+does **not** make a phone photo unable to board -- passive anti-spoofing is
+probabilistic and can be fooled by a good screen or a replay -- and its error
+rates on these doorways are unmeasured, so the threshold is a starting point
+to measure, and a refusal costs a manual check, not a fare.
+
+What the camera cannot settle is **asked, not guessed**
+(`src/visionfare/operations/alerts.py`): an ambiguous match, a face that matches
+nothing, a crossing with no face, or a refused payment raises a driver alert and
+charges nothing. The driver answers it by hand -- which open journey, which
+stop -- and the fare is charged then, so the amount stays uncharged until a
+person has looked. `run_video` prints the pending alerts.
+
+Who sees what is enforced in the data (`src/visionfare/audit/`): the public view
+is totals only, station staff see crossing rows without the face linkage, and the
+record of a specific journey is opened only for a **case of issue**
+(`casebook.py`) and only after every person the case names has consented. A case
+can be reported to the supreme auditor, and reporting it still does not open it.
 
 ## Status
 
@@ -33,6 +97,16 @@ evaluation layer: strict manual ground-truth CSVs
 (`src/visionfare/evaluation/ground_truth.py`), the honest metrics in
 `src/visionfare/evaluation/metrics.py` (per-direction count error, MAE,
 event precision/recall, measured FPS) and `scripts/evaluate.py`.
+
+The owner-approved face flow adds `src/visionfare/identity/` (`face_embedder.py`
+interface, `auraface.py`, `matcher.py`, `sessions.py` and `settlement.py`),
+`src/visionfare/billing/` (`fare.py`, `routes.py`, `payments.py`),
+`src/visionfare/operations/alerts.py` and `src/visionfare/audit/`
+(`visibility.py`, `casebook.py`): boarding opens a journey session, a matching
+exit charges the fare once and deletes the embedding, and every exit the camera
+cannot settle raises a driver alert with a documented reason instead of being
+charged. Its logic is unit-tested with synthetic embeddings only; no real face
+and no real payment exist yet, and the AuraFace runtime/pack is not installed.
 The detector filters the person class, applies the configured confidence
 threshold and records per-frame inference time; the tracker assigns temporary
 track IDs and applies `tracking.max_age` as its occlusion tolerance; the
@@ -41,7 +115,10 @@ configured `line` or `zones` mode, using the bottom-centre of each box as the
 reference point.
 
 The one-command run is `PYTHONPATH=src python scripts/run_video.py --config
-configs/default.yaml`. It reads the configured clip, writes one JSON event per
+configs/default.yaml`. A live camera (`video.source: 0`) never ends on its own, so
+a webcam demo adds `--max-frames 300` to stop after that many frames.
+`configs/scenarios/example-gps-trace.csv` is an illustrative clip-time trace
+that matches the example stops in `configs/default.yaml`. It reads the configured clip, writes one JSON event per
 line to `output.event_log`, writes an overlay video to `output.annotated_video`,
 and prints the frames, detections, track observations, candidate crossings and
 events by tier that this run actually produced. The log is read before it is
@@ -55,6 +132,11 @@ value (or when confidence is unavailable, or the settled origin observation is
 older than `validation.maximum_anchor_gap_frames`), and `rejected` below the
 floor or when the evidence contradicts itself. Rejected events are logged with
 their reason codes, never silently dropped.
+
+Each logged event also carries `bus_id`, `route_id`, `trip_id` and `stop_id`
+(all null unless the clip config sets them, and `schema_version: 3`): they record
+which bus, journey and stop the crossing happened on, never who the passenger
+was.
 
 The evaluation run is `PYTHONPATH=src python scripts/evaluate.py`, after
 `scripts/run_video.py`: it reads the existing `results/events.jsonl` (it never
@@ -107,6 +189,32 @@ See [`results/README.md`](results/README.md) for the implemented/blocked matrix
 and the labelled assumptions, and for exactly which clip and ground-truth inputs
 are still needed.
 
+## Live webcam test (camera + face recognition in a window)
+
+`configs/live.yaml` points at camera 0 with the face flow on and a flat fare:
+
+```bash
+PYTHONPATH=src python scripts/run_video.py --config configs/live.yaml \
+    --show --max-frames 900
+```
+
+`--show` draws every processed frame in a live window and marks what the face
+flow decided under each tracked box: `face open <id>` when a boarding face
+opens a journey, `face matched, charged <amount>` when the exit face matches
+it, or the reason it did not (`live check failed`, `face unmatched (0.xx)`,
+`face ambiguous`, `no stop`). Walk across the doorway line, then back across
+it: the first crossing opens the journey, the return one matches the same face
+and charges the flat fare. Press `q` (or Esc) in the window to stop; without
+that a camera never ends, and `--max-frames` is a second limit.
+
+The first run downloads the AuraFace weights (~250 MB) on the first face, so
+that face waits. Each live test logs under its own
+`camera-0-<start time>-<run>` identifier, so a second live test appends a new
+session to `results/live-events.jsonl` instead of being refused; the log's
+duplicate-run guarantee still refuses a second run of the same clip. None of
+this is calibrated: the match threshold, the liveness threshold and the
+doorway line are starting points to tune against what the window shows.
+
 ## Setup
 
 Targeting Python 3.11/3.12; the Day-1 suite below was verified on CPython
@@ -141,11 +249,17 @@ Run these from the project root, after `source .venv/Scripts/activate` (Linux/ma
 | Event-log tests (JSONL schema, immediate flush, append for another clip, rerun refused, duplicates, unreadable log) | `python -m pytest -o addopts="" tests/test_event_logger.py` |
 | Annotated-video tests (synthetic frames, readable mp4) | `python -m pytest -o addopts="" tests/test_annotated_video.py` |
 | Pipeline tests (stand-in detector/tracker, real crossing, tiers and log) | `python -m pytest -o addopts="" tests/test_pipeline.py` |
+| AuraFace embedder refusal paths (missing pack, no weights, no runtime) | `python -m pytest -o addopts="" tests/test_auraface.py` |
+| Distance fare maths, route stop table and two-stop charging | `python -m pytest -o addopts="" tests/test_distance_fare.py` |
+| Driver alerts, manual check settlement and dismissal | `python -m pytest -o addopts="" tests/test_alerts.py` |
+| Audience redaction, consent and consent-gated auditor access | `python -m pytest -o addopts="" tests/test_audit.py` |
+| GPS trace loading, nearest/ambiguous/stale stop resolution | `python -m pytest -o addopts="" tests/test_location.py` |
 | Ground-truth CSV loader, metrics and measured FPS | `python -m pytest -o addopts="" tests/test_metrics.py` |
 | One-command clip run -> JSONL events + annotated video | `PYTHONPATH=src python scripts/run_video.py --config configs/default.yaml` |
 | Score the existing run log against manual counts -> errors, MAE, precision/recall, FPS | `PYTHONPATH=src python scripts/evaluate.py` |
 | Synthetic two-person smoke script, prints frame number and track IDs | `PYTHONPATH=src python scripts/smoke_tracker.py` |
 | Clip probe: fps, resolution, duration, sample frame, usable verdict | `PYTHONPATH=src python scripts/probe_clip.py` |
+| Live webcam doorway with the face decisions in a window | `PYTHONPATH=src python scripts/run_video.py --config configs/live.yaml --show --max-frames 900` |
 
 The smoke script runs the real DeepSORT core on two coloured boxes: a person
 hidden for 2 frames keeps their ID with `max_age=3`, and one hidden for 4 frames
@@ -191,6 +305,13 @@ src/visionfare/
   evaluation/ground_truth.py     # strict manual per-clip count CSVs + optional event labels
   evaluation/metrics.py          # count error, MAE, event precision/recall, measured FPS
   evaluation/run_report.py       # frames + measured wall-clock seconds run_video writes beside the log
+  identity/auraface.py           # AuraFace (fal/AuraFace-v1) embedder over UniFace (ONNX Runtime)
+  billing/routes.py              # route stop distances (whole metres) for a distance fare
+  location/trace.py              # GPS trace CSV (clip seconds) for the stop of a crossing
+  location/resolver.py           # nearest stop from the vehicle position, or why none
+  operations/alerts.py           # driver alerts + the manual check that settles them
+  audit/visibility.py            # public/operator/auditor redaction, enforced in the data
+  audit/casebook.py              # cases of issue, consent from every person, auditor access
   pipeline.py                    # clip -> detections -> tracks -> crossings -> events -> video
 scripts/smoke_tracker.py    # runnable synthetic two-person tracker smoke test
 scripts/probe_clip.py      # probe data/videos clips: fps, resolution, sample frame, usable?

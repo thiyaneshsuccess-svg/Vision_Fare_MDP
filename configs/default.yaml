@@ -45,3 +45,76 @@ validation:
 output:
   event_log: "results/events.jsonl"
   annotated_video: "results/annotated.mp4"
+
+# Optional: which bus, route, trip and stop this camera was recording. The
+# values are copied onto every event, so a boarding/alighting counts against a
+# real vehicle, journey and doorway instead of only a clip name. They label the
+# bus, the trip and the stop, never the passenger: no value here identifies
+# anybody. Uncomment and fill in per clip; a missing section leaves them unset.
+#
+# "stops" is the route's stop table, with each stop's cumulative distance from
+# the first stop in whole metres. A distance fare reads the distance between the
+# boarding stop (this doorway's "stop_id") and the exit stop from it.
+# journey:
+#   bus_id: "bus-01"
+#   route_id: "route-14"
+#   trip_id: "2026-12-04-0830"
+#   stop_id: "stop-3"
+#   stops:
+#     - {stop_id: "stop-1", distance_m: 0, latitude: 12.9716, longitude: 77.5946}
+#     - {stop_id: "stop-2", distance_m: 1200, latitude: 12.9800, longitude: 77.6000}
+#     - {stop_id: "stop-3", distance_m: 2500, latitude: 12.9900, longitude: 77.6100}
+#
+# Optional: the vehicle's position feed. When it is set, the stop of each
+# crossing comes from the vehicle's position at that second (the nearest stop
+# within stop_radius_m), not from the fixed doorway stop. Timestamps are
+# clip-relative seconds, the same clock as the events. A missing or stale fix
+# leaves the stop unset and hands the distance fare to the driver as an alert,
+# instead of guessing a stop.
+# vehicle:
+#   bus_id: "bus-01"
+#   trip_id: "2026-12-04-0830"
+#   # An illustrative clip-time trace matching the example stops below:
+#   # configs/scenarios/example-gps-trace.csv
+#   gps_trace: "configs/scenarios/example-gps-trace.csv"
+#   stop_radius_m: 75
+#   maximum_fix_gap_seconds: 120
+
+# Optional: face identity -> journey session -> fare, and who sees what.
+# AuraFace v1 (fal/AuraFace-v1, Apache-2.0) is the face model, loaded through
+# UniFace (pip install "uniface[cpu]"): pure Python + ONNX Runtime, no compiler.
+# UniFace downloads and SHA-256-verifies the weights on first use; model_path is
+# their cache directory (unset: UniFace's own default cache). Without the runtime
+# the run refuses to start rather than match faces with an unverified descriptor.
+#
+# match_threshold / ambiguity_margin start from published AuraFace
+# measurements (an operating point near 0.3-0.45), NOT from a calibration on
+# this footage: measure them here before charging real passengers.
+#
+# A face below liveness_minimum_score (UniFace's MiniFASNet passive
+# anti-spoofing) opens and closes no journey: it raises a driver alert. 0.5 is
+# a starting point to measure, not a calibration; a good screen or replay can
+# still fool the check, and a rejected face is checked by hand, never charged.
+# Sessions expire when either limit is reached: session_timeout_frames in the
+# clip, or session_ttl_hours in wall-clock time since boarding (24 hours).
+# identity:
+#   enabled: true
+#   model: "auraface"
+#   model_path: "models/uniface-cache"
+#   match_threshold: 0.45
+#   ambiguity_margin: 0.05
+#   session_timeout_frames: 0   # 0 = no frame limit; the 24 h TTL decides
+#   session_ttl_hours: 24
+#   liveness_minimum_score: 0.5   # passive anti-spoofing (MiniFASNet)
+#
+# Optional: the fare rule and the payment ledger. A flat fare sets per_km_minor
+# to 0; a distance fare sets a base plus per_km_minor, the per-kilometre rate in
+# minor units, rounded up per journey, with an optional minimum and maximum.
+# billing:
+#   currency: "INR"
+#   boarding_fare_minor: 500
+#   per_km_minor: 2000
+#   minimum_fare_minor: 500
+#   maximum_fare_minor: 4000
+#   charge_on_exit: true
+#   ledger_path: "results/payments.jsonl"

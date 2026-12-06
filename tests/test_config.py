@@ -179,6 +179,235 @@ def test_invalid_validation_thresholds_are_rejected(tmp_path):
     assert "validation.maximum_anchor_gap_frames" in message
 
 
+def test_the_journey_section_is_optional_and_its_labels_reach_the_config(tmp_path):
+    data = _base_config()
+    assert load_config(_write(tmp_path, data)).journey.bus_id is None
+
+    data["journey"] = {
+        "bus_id": "bus-01",
+        "route_id": "route-14",
+        "trip_id": "2026-12-04-0830",
+    }
+    journey = load_config(_write(tmp_path, data)).journey
+    assert (journey.bus_id, journey.route_id, journey.trip_id) == (
+        "bus-01",
+        "route-14",
+        "2026-12-04-0830",
+    )
+
+
+def test_an_empty_journey_label_or_unknown_key_is_rejected(tmp_path):
+    data = _base_config()
+    data["journey"] = {"bus_id": "bus-01", "vehicle": "bus-01"}
+    with pytest.raises(ConfigError, match="unknown key 'journey.vehicle'"):
+        load_config(_write(tmp_path, data))
+
+    data["journey"] = {"bus_id": "   "}
+    with pytest.raises(ConfigError, match="journey.bus_id"):
+        load_config(_write(tmp_path, data))
+
+
+def test_the_face_model_and_the_24_hour_sessions_are_the_defaults(tmp_path):
+    data = _base_config()
+    data["identity"] = {
+        "enabled": False,
+        "match_threshold": 0.45,
+        "ambiguity_margin": 0.05,
+        "session_timeout_frames": 1800,
+    }
+    identity = load_config(_write(tmp_path, data)).identity
+    assert identity.model == "auraface"
+    assert identity.session_ttl_hours == 24.0
+    assert identity.match_threshold == pytest.approx(0.45)
+    assert identity.liveness_minimum_score == pytest.approx(0.5)
+
+
+def test_an_out_of_range_liveness_threshold_is_rejected(tmp_path):
+    data = _base_config()
+    data["identity"] = {
+        "enabled": False,
+        "match_threshold": 0.45,
+        "ambiguity_margin": 0.05,
+        "session_timeout_frames": 1800,
+        "liveness_minimum_score": 1.5,
+    }
+    with pytest.raises(ConfigError, match="identity.liveness_minimum_score"):
+        load_config(_write(tmp_path, data))
+
+
+def test_enabling_identity_no_longer_requires_a_local_cache_path(tmp_path):
+    data = _base_config()
+    data["identity"] = {
+        "enabled": True,
+        "match_threshold": 0.45,
+        "ambiguity_margin": 0.05,
+        "session_timeout_frames": 1800,
+    }
+    data["billing"] = {
+        "currency": "INR",
+        "boarding_fare_minor": 1500,
+        "charge_on_exit": True,
+    }
+    # UniFace's own cache is used when no cache directory is configured.
+    config = load_config(_write(tmp_path, data))
+    assert config.identity.model_path is None
+    assert config.identity.model == "auraface"
+
+    data["identity"]["model_path"] = "models/uniface-cache"
+    config = load_config(_write(tmp_path, data))
+    assert config.identity.model_path == "models/uniface-cache"
+
+
+def test_the_detector_model_path_survives_an_identity_section(tmp_path):
+    data = _base_config()
+    data["identity"] = {
+        "enabled": False,
+        "match_threshold": 0.45,
+        "ambiguity_margin": 0.05,
+        "session_timeout_frames": 1800,
+    }
+    # The identity section has no model_path of its own, so it must not
+    # overwrite the detector's weights with None.
+    assert data["detector"]["model_path"] == "models/yolo-person.pt"
+    config = load_config(_write(tmp_path, data))
+    assert config.detector.model_path == "models/yolo-person.pt"
+    assert config.identity.model_path is None
+
+
+def test_a_distance_fare_requires_stops_and_the_doorway_stop(tmp_path):
+    data = _base_config()
+    data["billing"] = {
+        "currency": "INR",
+        "boarding_fare_minor": 500,
+        "per_km_minor": 2000,
+        "charge_on_exit": True,
+    }
+    with pytest.raises(ConfigError, match="journey.stops"):
+        load_config(_write(tmp_path, data))
+
+    data["journey"] = {
+        "stops": [
+            {"stop_id": "stop-1", "distance_m": 0},
+            {"stop_id": "stop-2", "distance_m": 1200},
+        ]
+    }
+    # Without a fixed stop and without a GPS trace there is no boarding end.
+    with pytest.raises(ConfigError, match="journey.stop_id"):
+        load_config(_write(tmp_path, data))
+
+    data["journey"]["stop_id"] = "stop-1"
+    config = load_config(_write(tmp_path, data))
+    assert config.billing.per_km_minor == 2000
+    assert config.journey.stop_id == "stop-1"
+    assert [(stop.stop_id, stop.distance_m) for stop in config.journey.stops] == [
+        ("stop-1", 0),
+        ("stop-2", 1200),
+    ]
+
+
+def test_a_gps_trace_can_name_the_stop_instead_of_the_doorway(tmp_path):
+    data = _base_config()
+    data["billing"] = {
+        "currency": "INR",
+        "boarding_fare_minor": 500,
+        "per_km_minor": 2000,
+        "charge_on_exit": True,
+    }
+    data["journey"] = {
+        "stops": [
+            {
+                "stop_id": "stop-1",
+                "distance_m": 0,
+                "latitude": 12.9716,
+                "longitude": 77.5946,
+            },
+            {
+                "stop_id": "stop-2",
+                "distance_m": 1200,
+                "latitude": 12.98,
+                "longitude": 77.60,
+            },
+        ]
+    }
+    data["vehicle"] = {
+        "bus_id": "bus-01",
+        "trip_id": "2026-12-04-0830",
+        "gps_trace": "data/gps/trace.csv",
+        "stop_radius_m": 60,
+        "maximum_fix_gap_seconds": 90,
+    }
+    config = load_config(_write(tmp_path, data))
+    assert config.vehicle.gps_trace == "data/gps/trace.csv"
+    assert config.vehicle.stop_radius_m == pytest.approx(60.0)
+    assert config.vehicle.maximum_fix_gap_seconds == pytest.approx(90.0)
+    assert config.journey.stop_id is None
+    assert config.journey.stops[1].latitude == pytest.approx(12.98)
+
+
+def test_a_gps_trace_needs_every_stop_placed_on_the_map(tmp_path):
+    data = _base_config()
+    data["billing"] = {
+        "currency": "INR",
+        "boarding_fare_minor": 500,
+        "per_km_minor": 2000,
+        "charge_on_exit": True,
+    }
+    data["journey"] = {
+        "stops": [
+            {"stop_id": "stop-1", "distance_m": 0},
+            {"stop_id": "stop-2", "distance_m": 1200},
+        ]
+    }
+    data["vehicle"] = {"gps_trace": "data/gps/trace.csv"}
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(_write(tmp_path, data))
+    message = str(excinfo.value)
+    assert "latitude and longitude" in message
+    assert "stop-1" in message
+
+    data["journey"]["stops"][0].update(
+        {"latitude": 12.9716, "longitude": 77.5946}
+    )
+    with pytest.raises(ConfigError, match="stop-2"):
+        load_config(_write(tmp_path, data))
+
+
+def test_a_distance_fare_needs_a_boarding_stop_source(tmp_path):
+    data = _base_config()
+    data["billing"] = {
+        "currency": "INR",
+        "boarding_fare_minor": 500,
+        "per_km_minor": 2000,
+        "charge_on_exit": True,
+    }
+    data["journey"] = {
+        "stops": [{"stop_id": "stop-1", "distance_m": 0}]
+    }
+    with pytest.raises(ConfigError, match="journey.stop_id"):
+        load_config(_write(tmp_path, data))
+
+
+def test_a_broken_stop_table_is_rejected(tmp_path):
+    data = _base_config()
+    data["journey"] = {
+        "stops": [
+            {"stop_id": "stop-1", "distance_m": 0},
+            {"stop_id": "stop-1", "distance_m": 100},
+        ]
+    }
+    with pytest.raises(ConfigError, match="journey.stops\\[1\\].stop_id"):
+        load_config(_write(tmp_path, data))
+
+    data["journey"] = {
+        "stops": [
+            {"stop_id": "stop-1", "distance_m": 500},
+            {"stop_id": "stop-2", "distance_m": 400},
+        ]
+    }
+    with pytest.raises(ConfigError, match="strictly increasing"):
+        load_config(_write(tmp_path, data))
+
+
 def test_camera_index_source_is_accepted(tmp_path):
     data = _base_config()
     data["video"]["source"] = 0

@@ -12,9 +12,11 @@ from visionfare.events.event_logger import EventLogError, EventLogger
 from visionfare.pipeline import (
     CountingPipeline,
     PipelineError,
+    RunSummary,
     build_pipeline,
     video_id_for,
 )
+from visionfare.location.resolver import StopFix
 from visionfare.validation.confidence import ConfidenceValidator
 from visionfare.video.reader import Frame, VideoSourceError
 
@@ -112,16 +114,18 @@ class _RecordingWriter:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.calls: list[tuple[int, tuple, tuple]] = []
+        self.settlements: list = []
         self.closed = False
 
-    def write(self, frame, observations, events=()) -> None:
+    def write(self, frame, observations, events=(), *, settlements=()) -> None:
         self.calls.append((frame.frame_number, observations, events))
+        self.settlements.extend(settlements)
 
     def close(self) -> None:
         self.closed = True
 
 
-def _pipeline(tmp_path: Path, *, writer=None) -> CountingPipeline:
+def _pipeline(tmp_path: Path, *, writer=None, **extra) -> CountingPipeline:
     config = load_config(_write_config(tmp_path))
     return CountingPipeline(
         config=config,
@@ -132,6 +136,7 @@ def _pipeline(tmp_path: Path, *, writer=None) -> CountingPipeline:
         validator=ConfidenceValidator(config.validation),
         logger=EventLogger(config.output.event_log),
         annotated_writer=writer,
+        **extra,
     )
 
 
@@ -209,12 +214,141 @@ def test_a_clip_with_no_frames_is_reported(tmp_path):
         pipeline.run()
 
 
-def test_video_id_comes_from_the_source_stem_or_camera_index(tmp_path):
+class _StubEmbedder:
+    def __init__(self) -> None:
+        self.calls: list[tuple[int, tuple]] = []
+
+    def embed(self, frame: Frame, bbox):
+        self.calls.append((frame.frame_number, bbox))
+        # Stand-in embedding for one synthetic face; no face model is loaded.
+        return (0.9, 0.1, 0.0)
+
+
+class _RecordingJourney:
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+
+    def register_crossing(self, event, embedding, liveness=None):
+        from visionfare.identity.settlement import Settlement
+
+        self.calls.append((event.event_type, embedding))
+        return Settlement("session_opened", session_id="session-1")
+
+
+def test_the_identity_flow_is_skipped_when_it_is_not_injected(tmp_path):
+    summary = _pipeline(tmp_path).run()
+    assert summary.settlements == ()
+
+
+def test_a_logged_event_is_offered_to_the_injected_face_flow(tmp_path):
+    journey = _RecordingJourney()
+    embedder = _StubEmbedder()
+    writer = _RecordingWriter(tmp_path / "annotated.mp4")
+    summary = _pipeline(
+        tmp_path, journey=journey, embedder=embedder, writer=writer
+    ).run()
+
+    assert len(journey.calls) == 1
+    event_type, embedding = journey.calls[0]
+    assert event_type == "boarding"
+    assert embedding == (0.9, 0.1, 0.0)
+    assert embedder.calls and embedder.calls[0][0] == 5
+    assert len(summary.settlements) == 1
+    assert summary.logged_events[0].event_type == "boarding"
+    # The live overlay gets the same decision, on the frame of its event.
+    assert len(writer.settlements) == 1
+    assert writer.settlements[0].action == "session_opened"
+    event_frames = [
+        (number, events) for number, _, events in writer.calls if events
+    ]
+    assert event_frames and event_frames[0][0] == 5
+
+
+def test_a_frame_limit_stops_a_camera_that_never_ends(tmp_path):
+    # A live webcam never ends, so --max-frames is what ends the run.
+    summary = _pipeline(tmp_path, max_frames=3).run()
+    assert summary.frames == 3
+    assert summary.events == 0
+    assert Path(summary.event_log).is_file()
+
+
+def test_a_frame_limit_must_be_positive(tmp_path):
+    with pytest.raises(ValueError, match="max_frames"):
+        _pipeline(tmp_path, max_frames=0)
+
+
+class _StoppingWriter(_RecordingWriter):
+    """Asks the pipeline to stop after the first written frame, like q."""
+
+    stop_requested = True
+
+
+def test_the_live_preview_can_stop_the_run(tmp_path):
+    writer = _StoppingWriter(tmp_path / "annotated.mp4")
+    summary = _pipeline(tmp_path, writer=writer).run()
+    assert summary.frames == 1
+    assert writer.closed is True
+    assert len(writer.calls) == 1
+
+
+class _StubResolver:
+    """Names every crossing the same stop; no GPS trace is read."""
+
+    def resolve(self, timestamp_seconds, trace):
+        return StopFix(
+            "resolved",
+            stop_id="stop-9",
+            distance_to_stop_m=4.0,
+        )
+
+
+def test_a_crossing_takes_the_stop_the_vehicle_resolved(tmp_path):
+    summary = _pipeline(
+        tmp_path, resolver=_StubResolver(), trace=object()
+    ).run()
+
+    assert len(summary.stop_fixes) == 1
+    assert summary.stop_fixes[0].stop_id == "stop-9"
+    record = json.loads(
+        Path(summary.event_log).read_text(encoding="utf-8").splitlines()[0]
+    )
+    assert record["stop_id"] == "stop-9"
+
+
+def test_video_id_comes_from_the_source_stem_or_camera_session(tmp_path):
     config = load_config(_write_config(tmp_path, "data/videos/door-01.mp4"))
     assert video_id_for(config) == "door-01"
 
     camera = load_config(_write_config(tmp_path, source=0))
-    assert video_id_for(camera) == "camera-0"
+    first = video_id_for(camera)
+    second = video_id_for(camera)
+    assert first.startswith("camera-0-")
+    assert second.startswith("camera-0-")
+    assert first != second
+
+
+def test_a_second_live_camera_run_is_not_refused_by_the_log(tmp_path):
+    config = load_config(_write_config(tmp_path, source=0))
+
+    def run() -> RunSummary:
+        return CountingPipeline(
+            config=config,
+            reader=_FakeReader(_frames()),
+            detector=_FakeDetector(),
+            tracker=_FakeTracker(),
+            crossing_detector=LineCrossingDetector(config.crossing),
+            validator=ConfidenceValidator(config.validation),
+            logger=EventLogger(config.output.event_log),
+        ).run()
+
+    first = run()
+    second = run()
+    assert first.video_id.startswith("camera-0-")
+    assert second.video_id.startswith("camera-0-")
+    assert first.video_id != second.video_id
+    logged = Path(config.output.event_log).read_text(encoding="utf-8")
+    lines = logged.splitlines()
+    assert len(lines) == 2
 
 
 def test_build_pipeline_wires_the_real_components(tmp_path):

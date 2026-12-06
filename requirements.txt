@@ -13,6 +13,16 @@ pytest==8.3.3
 # runs without them. Install them before running any real clip.
 ultralytics==8.3.2
 deep-sort-realtime==1.3.2
+# Face layer: AuraFace through UniFace, on ONNX Runtime (CPU wheels, no
+# compiler). Weights (~250 MB) are downloaded and SHA-256 verified on the
+# first face that is embedded, and cached in ~/.uniface/models or in
+# identity.model_path. The [cpu] extra is the CPU runtime; use
+# "uniface[gpu]" on a CUDA machine instead, never both.
+# numpy stays 1.26.x: ultralytics needs numpy<2.0 while UniFace runs fine on
+# it (its only scikit-image use is SimilarityTransform); scikit-image pulls a
+# newer tifffile that asks for numpy>=2.1, so `pip check` warns about it, but
+# the embedder loads and detects (verified on a blank frame).
+uniface[cpu]==4.4.0
 # ByteTrack is not wired: ultralytics' tracker additionally requires lapx>=0.5.2.
 # ultralytics itself requires the GUI OpenCV package, so it is pinned too;
 # otherwise the resolver floats cv2 past the pinned headless build.

@@ -10,6 +10,7 @@ from visionfare.contracts import (
 from visionfare.output.annotated_video import (
     AnnotatedVideoError,
     AnnotatedVideoWriter,
+    settlement_label,
 )
 from visionfare.video.reader import Frame, VideoReader
 
@@ -132,6 +133,8 @@ def test_invalid_configuration_is_named(tmp_path):
                 cooldown_frames=30,
             ),
         )
+
+
     with pytest.raises(AnnotatedVideoError, match="cannot be drawn"):
         AnnotatedVideoWriter(
             tmp_path / "c.mp4",
@@ -143,3 +146,40 @@ def test_invalid_configuration_is_named(tmp_path):
                 cooldown_frames=30,
             ),
         )
+
+
+class _Transaction:
+    amount_minor = 1250
+    currency = "INR"
+
+
+class _Settlement:
+    def __init__(self, action, **extra):
+        self.action = action
+        self.reason = extra.get("reason")
+        self.similarity = extra.get("similarity")
+        self.transaction = extra.get("transaction")
+        self.session_id = extra.get("session_id")
+
+
+def test_the_face_decision_is_labelled_for_the_overlay():
+    assert settlement_label(
+        _Settlement("session_opened", session_id="1234abcd-99")
+    ) == "face open 1234abcd"
+    assert settlement_label(
+        _Settlement("charged", transaction=_Transaction())
+    ) == "face matched, charged 12.50 INR"
+    assert settlement_label(
+        _Settlement("not_charged", reason="liveness_not_passed")
+    ) == "live check failed: not charged"
+    assert settlement_label(
+        _Settlement(
+            "no_session",
+            reason="similarity_below_threshold",
+            similarity=0.21,
+        )
+    ) == "face unmatched (0.21): not charged"
+    assert settlement_label(
+        _Settlement("no_session", reason="ambiguous_match")
+    ) == "face ambiguous: not charged"
+    assert settlement_label(_Settlement("no_face")) == "no face in the box"
