@@ -389,6 +389,13 @@ def build_pipeline(
             if config.journey.stops
             else None
         )
+        # A shared SQLite store lets an entry camera and an exit camera name
+        # the same journey; unset, it defaults to a file beside the event log.
+        session_db = config.output.session_db
+        if session_db is None:
+            session_db = str(
+                Path(config.output.event_log).with_name("journey-sessions.db")
+            )
         journey = JourneyBilling(
             store=JourneySessionStore(
                 matcher=FaceMatcher(
@@ -399,6 +406,7 @@ def build_pipeline(
                     config.identity.session_timeout_frames
                 ),
                 session_ttl_hours=config.identity.session_ttl_hours,
+                db_path=session_db,
             ),
             ledger=PaymentLedger(config.billing.ledger_path),
             fare=FareTable(

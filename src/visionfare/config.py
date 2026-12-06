@@ -42,7 +42,7 @@ _SECTION_KEYS: dict[str, tuple[str, ...]] = {
         "uncertain_minimum_confidence",
         "maximum_anchor_gap_frames",
     ),
-    "output": ("event_log", "annotated_video", "alert_log", "event_db"),
+    "output": ("event_log", "annotated_video", "alert_log", "event_db", "session_db"),
     # Optional: labels the bus/route/trip/stop on every event of this clip.
     "journey": ("bus_id", "route_id", "trip_id", "stop_id", "stops"),
     # Optional: face identity -> journey session -> payment.
@@ -139,6 +139,7 @@ class OutputConfig:
     annotated_video: str
     alert_log: str | None = None
     event_db: str | None = None
+    session_db: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -670,6 +671,7 @@ def load_config(path: str | Path) -> AppConfig:
         annotated_video = checker.string(output_raw, "output", "annotated_video")
         alert_log = checker.optional_string(output_raw, "output", "alert_log")
         event_db = checker.optional_string(output_raw, "output", "event_db")
+        session_db = checker.optional_string(output_raw, "output", "session_db")
 
     identity_enabled = False
     match_threshold = ambiguity_margin = session_timeout_frames = None
@@ -855,6 +857,7 @@ def load_config(path: str | Path) -> AppConfig:
             annotated_video=cast(str, annotated_video),
             alert_log=alert_log,
             event_db=event_db,
+            session_db=session_db,
         ),
         identity=IdentityConfig(
             enabled=bool(identity_enabled),

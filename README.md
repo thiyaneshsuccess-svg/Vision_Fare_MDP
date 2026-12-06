@@ -360,3 +360,59 @@ uncertain/rejected events stay in the log for inspection. No ground-truth
 CSV or event-label CSV exists yet, so no real-footage evaluation number is
 claimed: the numbers printed so far came from a blank synthetic clip with 0/0
 manual counts.
+
+## 30% MDP review milestone
+
+The repository now demonstrates the foundational VisionFare workflow with
+synthetic data and a shared local journey state:
+
+```
+VIDEO INPUT
+  -> PERSON DETECTION
+  -> PERSON TRACKING
+  -> ENTRY EVENT
+  -> JOURNEY CREATION
+  -> EXIT EVENT
+  -> JOURNEY MATCHING
+  -> FARE CALCULATION
+  -> SIMULATED PAYMENT RECORD
+```
+
+### Shared journey state
+
+`JourneySessionStore` can now be backed by SQLite (`db_path=...`). Two
+independent entry/exit camera processes can name the same SQLite file and
+refer to the same temporary journey. The store:
+
+- keeps embeddings only for the open journey and clears them when a journey
+  settles or expires;
+- prevents a second process from settling the same journey twice;
+- uses the 24-hour wall-clock TTL as the cross-process expiry rule (the
+  frame limit is only meaningful inside one clip/process).
+
+### Demonstration
+
+```bash
+PYTHONPATH=src .venv/Scripts/python.exe scripts/demo_journey.py
+```
+
+### Tests for this milestone
+
+```bash
+.venv/Scripts/python.exe -m pytest tests/test_journey_workflow.py -q
+.venv/Scripts/python.exe -m pytest -q
+```
+
+### Known limitations
+
+- No real doorway clip has been counted; detection/tracking/crossing numbers
+  are synthetic or unmeasured.
+- AuraFace weights are not downloaded in this environment; face tests use
+  synthetic embeddings.
+- The SQLite store is local-file sharing, not a network service; concurrent
+  writers rely on SQLite locking and the 24-hour TTL.
+- A crash between closing a journey and charging it can leave an uncharged
+  journey; the driver alert flow is the recovery path.
+- Payment ledger duplicate prevention is per process unless the same ledger
+  file is shared; the shared session store prevents duplicate settlement of
+  the same journey.
