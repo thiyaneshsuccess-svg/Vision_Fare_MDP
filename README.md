@@ -171,9 +171,24 @@ counting. No clip has been counted by hand either, so `data/ground_truth/`
 holds only `.gitkeep`: the evaluation layer has produced no number for real
 footage, and gate G4 is *blocked*, not passed. Its only numbers came from a
 blank synthetic clip (20 frames, 0 people, 0/0 manual counts) and from
-fabricated temp log lines, which prove the wiring -- not counting. With no
-ground-truth CSV `scripts/evaluate.py` exits 1 with that blocker instead of
+fabricated temp log lines, which prove the wiring -- not counting. With no ground-truth CSV `scripts/evaluate.py` exits 1 with that blocker instead of
 printing a number.
+
+### Using the PCDS dataset
+
+The People Counting Dataset (PCDS, Sun et al. 2019) is a bus-doorway counting
+dataset recorded with a top-mounted Kinect V1 camera and published under
+CC BY-NC-SA 3.0 (non-commercial). Its ``label.txt`` files give entering/exiting
+counts per clip, which map directly onto VisionFare ground truth. After
+downloading a PCDS scene, convert its labels with:
+
+    PYTHONPATH=src python scripts/import_pcds.py path/to/scene --output data/ground_truth
+
+The importer derives lighting and crowd level from the PCDS VideoType index and
+writes one CSV per clip. Place the matching PCDS RGB videos in
+``data/videos/`` (clip id = file stem) to run and score them. PCDS depth videos
+are not RGB; only its RGB accessory videos are usable by the YOLO detector, and
+the two streams are not guaranteed to be synchronized.
 
 Gate G2 is verified only on synthetic tracks (`tests/test_crossing.py`): a path
 across the line or between the zones in each direction yields exactly one event
