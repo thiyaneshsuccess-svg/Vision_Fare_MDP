@@ -40,8 +40,6 @@ from uuid import uuid4
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from cryptography.fernet import Fernet, InvalidToken
-
 from .matcher import FaceMatcher, MatchResult, validate_embedding
 
 
@@ -105,11 +103,8 @@ def _decrypt_embedding(text, key):
         raise SessionStoreError("unsupported persisted embedding format")
     try:
         plaintext = _fernet(key).decrypt(text[len("enc:v2:"):].encode("ascii"))
-    except (InvalidToken, ValueError, TypeError) as exc:
-        raise SessionStoreError("cannot decrypt persisted embedding") from exc
-    try:
         return validate_embedding(json.loads(plaintext.decode("utf-8")))
-    except (UnicodeDecodeError, ValueError) as exc:
+    except (InvalidToken, ValueError, TypeError, UnicodeDecodeError) as exc:
         raise SessionStoreError("cannot decrypt persisted embedding") from exc
 
 

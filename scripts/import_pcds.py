@@ -66,8 +66,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
-
-# Keep the imported exception name available to callers/tests.
-__all__ = ["PcdsImportError"]
-PY

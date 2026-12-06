@@ -1,0 +1,47 @@
+video:
+  source: "data/test_outputs/public-sample-crosswalk.webm"
+  camera_id: "public-crosswalk-cam"
+
+detector:
+  model_path: "models/yolo11n.pt"
+  confidence_threshold: 0.35
+  imgsz: 640
+  device: "cpu"
+
+tracking:
+  backend: "deepsort"
+  max_age: 30
+
+crossing:
+  mode: "line"
+  line_start: [0.50, 0.20]
+  line_end: [0.50, 0.90]
+  direction_a_to_b: "boarding"
+  minimum_movement_pixels: 20
+  cooldown_frames: 30
+
+validation:
+  accepted_minimum_confidence: 0.50
+  uncertain_minimum_confidence: 0.30
+  maximum_anchor_gap_frames: 30
+
+output:
+  event_log: "data/test_outputs/results/public-crosswalk-events.jsonl"
+  annotated_video: "data/test_outputs/results/public-crosswalk-annotated.mp4"
+  alert_log: "data/test_outputs/results/public-crosswalk-alerts.jsonl"
+  event_db: "data/test_outputs/results/public-crosswalk-events.db"
+  session_db: "data/test_outputs/results/public-crosswalk-sessions.db"
+
+journey:
+  bus_id: "public-crosswalk-demo"
+  route_id: "public-crosswalk-route"
+  trip_id: "public-crosswalk-trip"
+  stop_id: "stop-1"
+
+identity:
+  enabled: false
+  match_threshold: 0.45
+  ambiguity_margin: 0.05
+  session_timeout_frames: 0
+  session_ttl_hours: 24
+  liveness_minimum_score: 0.5

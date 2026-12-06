@@ -326,17 +326,28 @@ def load_ledger(path: str | Path) -> tuple[PaymentTransaction, ...]:
     for refund in transactions:
         if refund.status != REFUNDED:
             continue
-        match = next(
-            (
-                charge
-                for charge in charged_pool
-                if charge.session_id == refund.session_id
-                and charge.amount_minor == refund.amount_minor
-                and charge.currency == refund.currency
-                and charge.video_id == refund.video_id
-            ),
-            None,
-        )
+        match = None
+        if refund.original_transaction_id is not None:
+            match = next(
+                (
+                    charge
+                    for charge in charged_pool
+                    if charge.transaction_id == refund.original_transaction_id
+                ),
+                None,
+            )
+        if match is None:
+            match = next(
+                (
+                    charge
+                    for charge in charged_pool
+                    if charge.session_id == refund.session_id
+                    and charge.amount_minor == refund.amount_minor
+                    and charge.currency == refund.currency
+                    and charge.video_id == refund.video_id
+                ),
+                None,
+            )
         if match is None:
             raise PaymentError(
                 f"refund {refund.transaction_id!r} has no matching charge"
@@ -450,17 +461,28 @@ def build_snapshot(
     for refund in transactions:
         if refund.status != REFUNDED:
             continue
-        original = next(
-            (
-                charge
-                for charge in charged_transactions
-                if charge.session_id == refund.session_id
-                and charge.amount_minor == refund.amount_minor
-                and charge.currency == refund.currency
-                and charge.video_id == refund.video_id
-            ),
-            None,
-        )
+        original = None
+        if refund.original_transaction_id is not None:
+            original = next(
+                (
+                    charge
+                    for charge in charged_transactions
+                    if charge.transaction_id == refund.original_transaction_id
+                ),
+                None,
+            )
+        if original is None:
+            original = next(
+                (
+                    charge
+                    for charge in charged_transactions
+                    if charge.session_id == refund.session_id
+                    and charge.amount_minor == refund.amount_minor
+                    and charge.currency == refund.currency
+                    and charge.video_id == refund.video_id
+                ),
+                None,
+            )
         refund_rows.append(
             RefundRow(
                 {
