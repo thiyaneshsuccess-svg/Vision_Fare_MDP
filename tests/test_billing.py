@@ -126,9 +126,10 @@ def test_the_ledger_mirrors_each_transaction_to_jsonl(tmp_path):
         "event_id": "event-1",
         "amount_minor": 1500,
         "currency": "INR",
-        "status": "charged",
-        "reason": None,
-    }
+                    "status": "charged",
+            "reason": None,
+            "original_transaction_id": None,
+        }
     assert json.loads(lines[1])["status"] == "refunded"
 
 

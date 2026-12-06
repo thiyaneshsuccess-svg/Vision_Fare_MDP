@@ -1,7 +1,7 @@
 # VisionFare two-camera demo: EXIT camera configuration.
 # session_db must match entry_camera.yaml so both processes share journeys.
 video:
-  source: "data/videos/sample.mp4"
+  source: "data/videos/exit-synthetic.mp4"
   camera_id: "exit-cam-01"
 
 detector:

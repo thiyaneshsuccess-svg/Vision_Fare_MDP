@@ -139,7 +139,7 @@ def test_biometric_retention_and_deletion(tmp_path):
     ).fetchone()
     connection.close()
     assert row is not None
-    assert row[0].startswith("enc:v1:")
+    assert row[0].startswith("enc:v2:")
 
     store.close(session.session_id)
     connection = sqlite3.connect(str(db_path))
@@ -187,3 +187,96 @@ def test_embedding_is_never_stored_as_plain_text():
     # Sanity check that validation still rejects non-numeric embeddings.
     with pytest.raises(ValueError):
         validate_embedding("not-an-embedding")
+
+
+import secrets
+
+from visionfare.billing.payments import PaymentError
+from visionfare.identity.sessions import SessionStoreError
+
+
+def test_biometric_fernet_round_trip_incorrect_key_and_corruption(tmp_path):
+    db_path = tmp_path / "sessions.db"
+    key = secrets.token_bytes(32)
+    other_key = secrets.token_bytes(32)
+    store = JourneySessionStore(
+        matcher=FaceMatcher(threshold=0.80),
+        session_timeout_frames=0,
+        session_ttl_hours=24,
+        db_path=db_path,
+        biometric_key=key,
+    )
+    session = store.open(FACE_A, video_id="clip-a", stop_id="stop-1")
+
+    reopened = JourneySessionStore(
+        matcher=FaceMatcher(threshold=0.80),
+        session_timeout_frames=0,
+        session_ttl_hours=24,
+        db_path=db_path,
+        biometric_key=key,
+    )
+    loaded = reopened.get(session.session_id)
+    assert loaded.embedding == FACE_A
+
+    wrong = JourneySessionStore(
+        matcher=FaceMatcher(threshold=0.80),
+        session_timeout_frames=0,
+        session_ttl_hours=24,
+        db_path=db_path,
+        biometric_key=other_key,
+    )
+    with pytest.raises(SessionStoreError, match="cannot decrypt"):
+        wrong.get(session.session_id)
+
+    connection = sqlite3.connect(str(db_path))
+    connection.execute(
+        "UPDATE journey_sessions SET embedding = ? WHERE session_id = ?",
+        ("enc:v2:AAAA", session.session_id),
+    )
+    connection.commit()
+    connection.close()
+    with pytest.raises(SessionStoreError, match="cannot decrypt"):
+        reopened.get(session.session_id)
+
+
+def test_refund_persists_and_prevents_double_refund_after_restart(tmp_path):
+    path = tmp_path / "payments.jsonl"
+    ledger = PaymentLedger(path)
+    transaction = ledger.charge(
+        session_id="session-1", video_id="clip-a", amount_minor=1500, currency="INR"
+    )
+    refund = ledger.refund(transaction.transaction_id, reason="duplicate boarding")
+    assert refund.original_transaction_id == transaction.transaction_id
+
+    reopened = PaymentLedger(path)
+    refunds = [item for item in reopened.transactions if item.status == "refunded"]
+    assert len(refunds) == 1
+    assert refunds[0].original_transaction_id == transaction.transaction_id
+    with pytest.raises(PaymentError):
+        reopened.refund(transaction.transaction_id, reason="again")
+
+
+def test_concurrent_duplicate_charge_is_rejected_and_memory_stays_clean(tmp_path):
+    db_path = tmp_path / "payments.db"
+    first = PaymentLedger(db_path=db_path)
+    second = PaymentLedger(db_path=db_path)
+    first.charge(session_id="session-1", video_id="clip-a", amount_minor=1500, currency="INR")
+
+    with pytest.raises(PaymentError):
+        second.charge(session_id="session-1", video_id="clip-a", amount_minor=1500, currency="INR")
+    assert second.transactions == ()
+
+
+def test_failed_database_write_does_not_append_in_memory(tmp_path, monkeypatch):
+    db_path = tmp_path / "payments.db"
+    ledger = PaymentLedger(db_path=db_path)
+
+    import visionfare.billing.payments as payments
+
+    def fail_connect(*args, **kwargs):
+        raise sqlite3.Error("boom")
+
+    monkeypatch.setattr(payments.sqlite3, "connect", fail_connect)
+    with pytest.raises(PaymentError):
+        ledger.charge(session_id="session-1", video_id="clip-a", amount_minor=1500, currency="INR")
+    assert ledger.transactions == ()

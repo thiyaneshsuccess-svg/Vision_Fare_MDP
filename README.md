@@ -414,9 +414,9 @@ therefore share journey identity while their event logs remain separate.
 ### Biometric data protection
 
 Journey sessions store temporary face embeddings only. They are never images,
-crops or templates. Persisted embeddings are encrypted at rest with a local key
-loaded from `VISIONFARE_BIOMETRIC_KEY` or created in a sidecar key file beside
-the SQLite database. Embeddings are cleared when a journey settles or expires,
+crops or templates. Persisted embeddings are encrypted at rest with authenticated Fernet (AES-128-CBC
+with HMAC-SHA256) using a local key loaded from `VISIONFARE_BIOMETRIC_KEY` or
+created in a sidecar key file beside the SQLite database. Embeddings are cleared when a journey settles or expires,
 and `JourneySessionStore` supports `delete`, `delete_session`, `delete_journey`,
 `purge_expired` and `purge_retained` (retention defaults to 24 hours). Biometric
 embeddings are never written to public logs, dashboard responses or ordinary

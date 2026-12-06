@@ -1,6 +1,6 @@
 # VisionFare two-camera demo: ENTRY camera configuration.
 video:
-  source: "data/videos/sample.mp4"
+  source: "data/videos/entry-synthetic.mp4"
   camera_id: "entry-cam-01"
 
 detector:

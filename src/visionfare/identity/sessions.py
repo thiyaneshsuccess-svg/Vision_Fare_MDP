@@ -38,6 +38,10 @@ from pathlib import Path
 from typing import Callable
 from uuid import uuid4
 
+from cryptography.fernet import Fernet, InvalidToken
+
+from cryptography.fernet import Fernet, InvalidToken
+
 from .matcher import FaceMatcher, MatchResult, validate_embedding
 
 
@@ -79,34 +83,30 @@ def _load_or_create_key(db_path, supplied):
         raise SessionStoreError(f"cannot read or create biometric key {key_path}: {exc}") from exc
 
 
-def _keystream(key, nonce, length):
-    output = bytearray()
-    counter = 0
-    while len(output) < length:
-        output.extend(hashlib.sha256(key + nonce + counter.to_bytes(4, "big")).digest())
-        counter += 1
-    return bytes(output[:length])
+def _fernet(key):
+    """Build an authenticated Fernet cipher from the managed raw key."""
+    if len(key) == 32:
+        fernet_key = base64.urlsafe_b64encode(key)
+    else:
+        fernet_key = base64.urlsafe_b64encode(hashlib.sha256(key).digest())
+    return Fernet(fernet_key)
 
 
 def _encrypt_embedding(vector, key):
     plaintext = json.dumps(list(vector), separators=(",", ":")).encode("utf-8")
-    nonce = secrets.token_bytes(16)
-    ciphertext = bytes(left ^ right for left, right in zip(plaintext, _keystream(key, nonce, len(plaintext))))
-    payload = base64.urlsafe_b64encode(nonce + ciphertext).decode("ascii")
-    return "enc:v1:" + payload
+    token = _fernet(key).encrypt(plaintext)
+    return "enc:v2:" + token.decode("ascii")
 
 
 def _decrypt_embedding(text, key):
-    if not text.startswith("enc:v1:"):
+    if not text.startswith("enc:"):
         return validate_embedding(json.loads(text))
+    if not text.startswith("enc:v2:"):
+        raise SessionStoreError("unsupported persisted embedding format")
     try:
-        raw = base64.urlsafe_b64decode(text[len("enc:v1:"):] + "=" * (-len(text[len("enc:v1:"):]) % 4))
-    except (ValueError, TypeError) as exc:
-        raise SessionStoreError("cannot decode persisted embedding") from exc
-    if len(raw) < 17:
-        raise SessionStoreError("persisted embedding is truncated")
-    nonce, ciphertext = raw[:16], raw[16:]
-    plaintext = bytes(left ^ right for left, right in zip(ciphertext, _keystream(key, nonce, len(ciphertext))))
+        plaintext = _fernet(key).decrypt(text[len("enc:v2:"):].encode("ascii"))
+    except (InvalidToken, ValueError, TypeError) as exc:
+        raise SessionStoreError("cannot decrypt persisted embedding") from exc
     try:
         return validate_embedding(json.loads(plaintext.decode("utf-8")))
     except (UnicodeDecodeError, ValueError) as exc:

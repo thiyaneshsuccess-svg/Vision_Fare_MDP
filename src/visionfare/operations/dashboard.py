@@ -227,6 +227,17 @@ _LEDGER_FIELDS = (
     "currency",
     "status",
     "reason",
+    "original_transaction_id",
+)
+_REQUIRED_LEDGER_FIELDS = (
+    "transaction_id",
+    "session_id",
+    "video_id",
+    "event_id",
+    "amount_minor",
+    "currency",
+    "status",
+    "reason",
 )
 
 
@@ -260,7 +271,7 @@ def load_ledger(path: str | Path) -> tuple[PaymentTransaction, ...]:
                 f"{ledger_path}: line {number} has unknown field(s) "
                 f"{', '.join(unknown)}"
             )
-        missing = [name for name in _LEDGER_FIELDS if name not in record]
+        missing = [name for name in _REQUIRED_LEDGER_FIELDS if name not in record]
         if missing:
             raise PaymentError(
                 f"{ledger_path}: line {number} is missing field(s) "
@@ -292,6 +303,7 @@ def load_ledger(path: str | Path) -> tuple[PaymentTransaction, ...]:
                 currency=record["currency"],
                 status=record["status"],
                 reason=record["reason"],
+                original_transaction_id=record.get("original_transaction_id"),
             )
         except (TypeError, ValueError) as exc:
             raise PaymentError(

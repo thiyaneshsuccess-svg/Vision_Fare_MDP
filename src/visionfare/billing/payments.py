@@ -113,6 +113,7 @@ class PaymentTransaction:
             "currency": self.currency,
             "status": self.status,
             "reason": self.reason,
+            "original_transaction_id": self.original_transaction_id,
         }
 
 
@@ -262,7 +263,7 @@ class PaymentLedger:
                     record.get("status", CHARGED),
                     record.get("reason"),
                     _now_iso(),
-                    None,
+                    record.get("original_transaction_id"),
                 ),
             )
         connection.commit()
@@ -360,6 +361,29 @@ class PaymentLedger:
             ),
             None,
         )
+        if original is None and self._db_path is not None:
+            try:
+                connection = self._connect()
+                row = connection.execute(
+                    "SELECT * FROM payment_transactions WHERE transaction_id = ?",
+                    (transaction_id,),
+                ).fetchone()
+                connection.close()
+            except (OSError, sqlite3.Error):
+                row = None
+            if row is not None:
+                original = PaymentTransaction(
+                    transaction_id=row["transaction_id"],
+                    session_id=row["session_id"],
+                    video_id=row["video_id"],
+                    event_id=row["event_id"],
+                    amount_minor=int(row["amount_minor"]),
+                    currency=row["currency"],
+                    status=row["status"],
+                    reason=row["reason"],
+                    created_at=row["created_at"],
+                    original_transaction_id=row["original_transaction_id"],
+                )
         if original is None:
             raise PaymentError(
                 f"transaction {transaction_id!r} is not in this ledger"
@@ -383,13 +407,13 @@ class PaymentLedger:
             currency=original.currency,
             status=REFUNDED,
             reason=reason.strip(),
+            original_transaction_id=transaction_id,
         )
         self._record(transaction)
         self._refunded.add(transaction_id)
         return transaction
 
     def _record(self, transaction: PaymentTransaction) -> None:
-        self._transactions.append(transaction)
         if self._db_path is not None:
             try:
                 connection = self._connect()
@@ -414,25 +438,29 @@ class PaymentLedger:
                 )
                 connection.commit()
                 connection.close()
+            except sqlite3.IntegrityError as exc:
+                raise PaymentError(
+                    f"duplicate payment for session {transaction.session_id!r}: {exc}"
+                ) from exc
             except (OSError, sqlite3.Error) as exc:
                 raise PaymentError(
                     f"cannot write payment ledger {self._db_path}: {exc}"
                 ) from exc
-        if self._path is None:
-            return
-        try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._path.open("a", encoding="utf-8") as handle:
-                handle.write(
-                    json.dumps(
-                        transaction.as_record(), sort_keys=True, ensure_ascii=False
+        if self._path is not None:
+            try:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                with self._path.open("a", encoding="utf-8") as handle:
+                    handle.write(
+                        json.dumps(
+                            transaction.as_record(), sort_keys=True, ensure_ascii=False
+                        )
+                        + "\n"
                     )
-                    + "\n"
-                )
-                handle.flush()
-        except OSError as exc:
-            # The in-memory ledger already holds it; a mirror failure must be
-            # visible, not silent, because the audit trail is a promise.
-            raise PaymentError(
-                f"cannot write payment ledger {self._path}: {exc}"
-            ) from exc
+                    handle.flush()
+            except OSError as exc:
+                raise PaymentError(
+                    f"cannot write payment ledger {self._path}: {exc}"
+                ) from exc
+        self._transactions.append(transaction)
+        if transaction.status == REFUNDED and transaction.original_transaction_id:
+            self._refunded.add(transaction.original_transaction_id)

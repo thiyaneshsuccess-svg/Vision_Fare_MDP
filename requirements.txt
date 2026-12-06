@@ -6,6 +6,7 @@
 numpy==1.26.4
 opencv-python-headless==4.10.0.84
 PyYAML==6.0.2
+cryptography==51.0.1
 pytest==8.3.3
 
 # Vision layer (Day 2+ detector / tracker). Heavy (pulls PyTorch) and only
