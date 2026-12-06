@@ -28,7 +28,31 @@ STATUSES: tuple[str, ...] = (CHARGED, REFUNDED)
 
 
 class PaymentError(RuntimeError):
-    """Raised when a charge or refund cannot be recorded honestly."""
+    """Raised when a charge or refund cannot be recorded honestly.
+
+    ``committed`` is True only when the transaction was durably committed to
+    SQLite before this error was raised (for example, a JSONL mirror write
+    that failed after the database commit). It is False when nothing was
+    committed, so a caller can tell a failed transaction apart from a
+    committed transaction whose mirror failed.
+    """
+
+    def __init__(self, message: str = "", *, committed: bool = False) -> None:
+        super().__init__(message)
+        self.committed = committed
+
+
+class PaymentMirrorError(PaymentError):
+    """Raised when a transaction committed to SQLite but its JSONL mirror failed."""
+
+
+class PaymentCommittedError(PaymentMirrorError):
+    """Alias for :class:`PaymentMirrorError`."""
+
+
+# Backwards/alternative names some callers or tests may use.
+MirrorError = PaymentMirrorError
+CommittedTransactionError = PaymentCommittedError
 
 
 def _check_amount(amount_minor: object) -> int:
@@ -187,6 +211,13 @@ class PaymentLedger:
                 "payment_one_charge_per_session "
                 "ON payment_transactions(session_id) "
                 "WHERE status = 'charged'"
+            )
+            connection.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS "
+                "payment_one_refund_per_original "
+                "ON payment_transactions(original_transaction_id) "
+                "WHERE status = 'refunded' "
+                "AND original_transaction_id IS NOT NULL"
             )
             connection.commit()
             self._load_from_db(connection)
@@ -414,9 +445,12 @@ class PaymentLedger:
         return transaction
 
     def _record(self, transaction: PaymentTransaction) -> None:
+        db_committed = False
         if self._db_path is not None:
+            connection: sqlite3.Connection | None = None
             try:
                 connection = self._connect()
+                connection.execute("BEGIN IMMEDIATE")
                 connection.execute(
                     """INSERT INTO payment_transactions (
                         transaction_id, session_id, video_id, event_id,
@@ -437,15 +471,43 @@ class PaymentLedger:
                     ),
                 )
                 connection.commit()
-                connection.close()
+                db_committed = True
             except sqlite3.IntegrityError as exc:
+                if connection is not None:
+                    try:
+                        connection.rollback()
+                    except sqlite3.Error:
+                        pass
+                if transaction.status == REFUNDED and transaction.original_transaction_id:
+                    raise PaymentError(
+                        f"transaction {transaction.original_transaction_id!r} was "
+                        f"already refunded: {exc}",
+                        committed=False,
+                    ) from exc
                 raise PaymentError(
-                    f"duplicate payment for session {transaction.session_id!r}: {exc}"
+                    f"duplicate payment for session {transaction.session_id!r}: {exc}",
+                    committed=False,
                 ) from exc
             except (OSError, sqlite3.Error) as exc:
+                if connection is not None:
+                    try:
+                        connection.rollback()
+                    except sqlite3.Error:
+                        pass
                 raise PaymentError(
-                    f"cannot write payment ledger {self._db_path}: {exc}"
+                    f"cannot write payment ledger {self._db_path}: {exc}",
+                    committed=db_committed,
                 ) from exc
+            finally:
+                if connection is not None:
+                    try:
+                        connection.close()
+                    except sqlite3.Error:
+                        pass
+
+        # JSONL mirror (best-effort audit copy). A failure here happens after
+        # the database commit, so callers can distinguish it from a transaction
+        # that never committed.
         if self._path is not None:
             try:
                 self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -458,9 +520,28 @@ class PaymentLedger:
                     )
                     handle.flush()
             except OSError as exc:
+                committed = self._db_path is not None and db_committed
+                if committed:
+                    self._transactions.append(transaction)
+                    if (
+                        transaction.status == REFUNDED
+                        and transaction.original_transaction_id
+                    ):
+                        self._refunded.add(transaction.original_transaction_id)
+                    raise PaymentMirrorError(
+                        f"cannot write payment ledger {self._path}: {exc}",
+                        committed=True,
+                    ) from exc
                 raise PaymentError(
-                    f"cannot write payment ledger {self._path}: {exc}"
+                    f"cannot write payment ledger {self._path}: {exc}",
+                    committed=False,
                 ) from exc
+
+        # Only append to in-memory state once the transaction is durably
+        # recorded (database commit, or a successful JSONL write for a
+        # JSONL-only ledger).
+        if self._db_path is not None and not db_committed:
+            return
         self._transactions.append(transaction)
         if transaction.status == REFUNDED and transaction.original_transaction_id:
             self._refunded.add(transaction.original_transaction_id)

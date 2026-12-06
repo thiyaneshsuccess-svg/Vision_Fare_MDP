@@ -280,3 +280,55 @@ def test_failed_database_write_does_not_append_in_memory(tmp_path, monkeypatch):
     with pytest.raises(PaymentError):
         ledger.charge(session_id="session-1", video_id="clip-a", amount_minor=1500, currency="INR")
     assert ledger.transactions == ()
+
+
+def test_refund_concurrency_two_independent_ledgers(tmp_path):
+    db_path = tmp_path / "payments.db"
+    first = PaymentLedger(db_path=db_path)
+    second = PaymentLedger(db_path=db_path)
+    charge = first.charge(
+        session_id="session-1", video_id="clip-a", amount_minor=1500, currency="INR"
+    )
+    refund = first.refund(charge.transaction_id, reason="operator reversal")
+    assert refund.original_transaction_id == charge.transaction_id
+
+    with pytest.raises(PaymentError):
+        second.refund(charge.transaction_id, reason="duplicate reversal")
+    assert second.transactions == () or all(
+        t.original_transaction_id != charge.transaction_id
+        or t.transaction_id == refund.transaction_id
+        for t in second.transactions
+    )
+
+    reopened = PaymentLedger(db_path=db_path)
+    refunds = [t for t in reopened.transactions if t.status == "refunded"]
+    assert len(refunds) == 1
+    assert refunds[0].original_transaction_id == charge.transaction_id
+    with pytest.raises(PaymentError):
+        reopened.refund(charge.transaction_id, reason="again")
+
+
+def test_mirror_failure_after_commit_is_distinguishable(tmp_path, monkeypatch):
+    import visionfare.billing.payments as payments
+
+    db_path = tmp_path / "payments.db"
+    jsonl_path = tmp_path / "payments.jsonl"
+    ledger = PaymentLedger(db_path=db_path, path=jsonl_path)
+    charge = ledger.charge(
+        session_id="session-1", video_id="clip-a", amount_minor=1500, currency="INR"
+    )
+
+    real_open = __import__("pathlib").Path.open
+
+    def patched_open(self, *args, **kwargs):
+        if self == jsonl_path:
+            raise OSError("boom")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(__import__("pathlib").Path, "open", patched_open)
+    with pytest.raises(payments.PaymentMirrorError) as exc_info:
+        ledger.refund(charge.transaction_id, reason="mirror test")
+    assert getattr(exc_info.value, "committed", False) is True
+
+    reopened = PaymentLedger(db_path=db_path)
+    assert any(t.status == "refunded" for t in reopened.transactions)

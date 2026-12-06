@@ -1,20 +1,23 @@
 # MTC VisionFare
 
 Vision-based bus boarding/alighting counting, with a staged extension to simulated
-monthly fare billing. **Week-1 scope is the counting pipeline only**:
+monthly fare billing. The repository now contains both the Week-1 counting
+pipeline and the Phase-2 journey, identity, fare, payment and operator-dashboard
+extensions:
 
 ```
 video input -> person detection -> tracking -> directional doorway crossing
             -> duplicate prevention -> local event log -> ground-truth evaluation
+entry camera -> face match -> journey session -> exit camera -> fare -> simulated payment
 ```
 
-Journey management, credential association, fare calculation, the ledger and the
-operator dashboard are later, staged extensions and are deliberately absent.
-Each event does carry the bus, route and trip the camera was recording (the
-optional `journey` section), so a count belongs to a vehicle and a journey
-rather than only to a file name. That labels the bus and the trip; it does not
-identify the passenger, and nothing here can deduct a fare from a person until a
-credential layer says who was at the door.
+The counting pipeline remains the only part that has produced measurements on
+real (public, non-consented) footage; the journey, identity, fare and payment
+layers are implemented and unit-tested with synthetic data only. Each event
+carries the bus, route and trip the camera was recording (the optional `journey`
+section), so a count belongs to a vehicle and a journey rather than only to a
+file name. That labels the bus and the trip; it does not identify the passenger,
+and track IDs remain temporary technical identifiers.
 
 **Face-based identity was approved by the owner on 2026-12-04** and replaces the
 earlier no-face-recognition scope. It is implemented as a journey-scoped session:
@@ -484,3 +487,86 @@ remain separate.
   journey; the driver alert flow is the recovery path.
 - Payment records are simulated and stored locally; duplicate prevention
   survives restarts when the same SQLite/JSONL ledger path is shared.
+
+
+## Validation tiers
+
+Three kinds of validation exist in this repository and must not be confused:
+
+1. **Synthetic tests** (`tests/`, `scripts/generate_synthetic_video.py`). These
+   exercise contracts, geometry, configuration, tracking state machines and
+   payment logic on generated frames and embeddings. They prove wiring and
+   invariants only. They are not real footage and produce no passenger-count
+   accuracy, MAE, FPS, ID-switch rate or payment figure.
+2. **Public sample validation** (`configs/public_crosswalk.yaml`,
+   `data/test_outputs/`). This runs the real YOLO + DeepSORT + crossing pipeline
+   on a public-domain (CC0) crosswalk video. It produces detection, tracking and
+   candidate-crossing diagnostics. It is **not** consented doorway footage and
+   has no manually labelled crossing ground truth, so no passenger-count
+   accuracy, precision/recall or MAE is claimed from it.
+3. **Consented validation** (not yet available). Requires permissioned
+   bus-doorway clips with manual boarding/alighting counts. Gate G4 (ground
+   truth) and gate G3 (real logged events) remain blocked until this exists.
+
+## Public sample validation (non-consented footage)
+
+Source: Wikimedia Commons file `DiagonalCrosswalkYongeDundas.webm`, CC0 (public
+domain), 1920x1080, 23.976 fps. It is a diagonal crosswalk scene, not a doorway
+or bus, and is used only as a public-domain real-person smoke test. It is kept
+separate from any consented project footage, and no face recognition or person
+identification is performed on it (`identity.enabled: false` in
+`configs/public_crosswalk.yaml`).
+
+Processing (single run, `configs/public_crosswalk.yaml`):
+
+- Frames processed: 1,356
+- Person detections: 11,237 (mean 8.29 per frame)
+- Confidence range: 0.350 to 0.949 (mean 0.639)
+- Track observations: 10,613
+- Candidate crossings: 50 (28 boarding, 22 alighting)
+- Accepted: 15 boarding, 15 alighting
+- Uncertain: 20 (13 boarding, 7 alighting)
+- Rejected: 0
+- Unique temporary track IDs: 144
+- Mean observations per track: 73.70
+- Tracks with observation gaps: 122
+- Observation gaps: 800 (none longer than `max_age=30`)
+- Longest track span: 952 frames
+
+These are detection, tracking and candidate-event diagnostics on a public
+crosswalk. They are **not** passenger counts, and no accuracy, precision, recall,
+MAE or ID-switch rate is claimed: the scene is not a doorway, there is no manual
+crossing ground truth, and track IDs are temporary technical identifiers (not
+passenger identities). Confidence values are raw detector evidence, not calibrated
+probabilities.
+
+Outputs: `data/test_outputs/results/public-crosswalk-events.jsonl`,
+`public-crosswalk-crossing.csv`, `public-crosswalk-tracking.csv`,
+`public-crosswalk-tracking-summary.json`,
+`public-crosswalk-annotated.mp4`, and
+`data/test_outputs/diagnostics/public-crosswalk-yolo-summary.json`.
+
+## Current limitations
+
+- **Face matching.** AuraFace (fal/AuraFace-v1, 512-d) is wired through UniFace
+  on ONNX Runtime and is unit-tested with synthetic embeddings only. No real
+  face has been embedded on doorway footage; the 0.45 match threshold and 0.05
+  ambiguity margin come from published operating points, not a calibration on
+  this footage. Passive anti-spoofing (MiniFASNet) is probabilistic and can be
+  fooled by a good screen or replay; its error rates on these doorways are
+  unmeasured. No fare has ever been charged for a real journey.
+- **Payment simulation.** `PaymentLedger` is a local, simulated ledger only: no
+  UPI, banking or financial service is integrated. It uses SQLite as
+  authoritative storage with a JSONL mirror and a unique partial index per
+  session (charges) and per original transaction (refunds). Mirror-write
+  failures after a database commit raise `PaymentMirrorError` with
+  `committed=True` so callers can distinguish them from transactions that never
+  committed. It is not a financial system and has no reconciliation, settlement
+  or audit certification.
+- **Two-camera operation.** Entry and exit cameras share one SQLite session
+  database (`results/journey-sessions.db` in the demo configs) but keep
+  separate event logs, annotated videos and alert logs. Sharing is local-file
+  based, relies on SQLite locking, and uses the 24-hour wall-clock TTL as the
+  cross-process expiry rule. It is not a network service. A crash between
+  closing a journey and charging it can leave an uncharged journey; the driver
+  alert flow is the recovery path. No real two-camera run has been performed.
